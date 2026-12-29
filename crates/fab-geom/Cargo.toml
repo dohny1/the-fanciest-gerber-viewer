@@ -1,0 +1,10 @@
+[package]
+name = "fab-geom"
+description = "Exact polygon geometry for manufacturing layers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+i_overlay = "9.5"
+i_triangle = "0.54"

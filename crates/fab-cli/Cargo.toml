@@ -1,0 +1,16 @@
+[package]
+name = "fab-cli"
+description = "Command line access to the package reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fabview"
+path = "src/main.rs"
+
+[dependencies]
+fab-geom.workspace = true
+fab-diff.workspace = true
+fab-import.workspace = true
+tiny-skia = "0.12"

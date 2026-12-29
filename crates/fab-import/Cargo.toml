@@ -1,0 +1,15 @@
+[package]
+name = "fab-import"
+description = "Reads manufacturing packages: archives, gerbers, drills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fab-geom.workspace = true
+rayon.workspace = true
+gerber_parser = "0.5"
+gerber-types = "0.7"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+serde_json = "1"
+calamine = "0.41.0"

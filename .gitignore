@@ -1,0 +1,5 @@
+target/
+samples/
+# Notes and results about real boards stay private.
+/PLAN.md
+/reports/

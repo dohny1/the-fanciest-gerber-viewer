@@ -1,0 +1,222 @@
+//! Colors, visuals and number formatting.
+
+use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
+
+pub const ACCENT: Color32 = Color32::from_rgb(72, 146, 220);
+pub const RED: Color32 = Color32::from_rgb(214, 72, 72);
+pub const GREEN: Color32 = Color32::from_rgb(86, 170, 112);
+pub const WARN: Color32 = Color32::from_rgb(212, 160, 64);
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    /// Background of drawings.
+    pub canvas: Color32,
+    pub grid: Color32,
+    pub grid_strong: Color32,
+    pub axis_text: Color32,
+    pub card: Color32,
+    pub card_stroke: Color32,
+    pub muted: Color32,
+    /// Command bar background (slightly lifted from the panels).
+    pub bar: Color32,
+    /// Hover fill for flat buttons.
+    pub hover: Color32,
+    /// Icons and labels on flat buttons.
+    pub icon: Color32,
+    dark: bool,
+}
+
+/// Color families for the key part of icons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hue {
+    Blue,
+    Teal,
+    Green,
+    Amber,
+    Copper,
+    Red,
+    Violet,
+}
+
+impl Palette {
+    /// Color of an icon's key part. All have a similar weight and at least 3:1 on the bar.
+    pub fn tone(&self, hue: Hue) -> Color32 {
+        let (dark, light) = match hue {
+            Hue::Blue => ((92, 160, 236), (36, 108, 196)),
+            Hue::Teal => ((70, 182, 180), (14, 132, 134)),
+            Hue::Green => ((104, 186, 126), (44, 138, 74)),
+            Hue::Amber => ((226, 178, 84), (184, 122, 10)),
+            Hue::Copper => ((224, 138, 84), (190, 92, 36)),
+            Hue::Red => ((228, 98, 90), (200, 56, 50)),
+            Hue::Violet => ((166, 140, 232), (116, 84, 196)),
+        };
+        let (r, g, b) = if self.dark { dark } else { light };
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// Quieter, for small icons next to their label.
+    pub fn small_tone(&self, hue: Hue) -> Color32 {
+        self.tone(hue).lerp_to_gamma(self.icon, 0.25)
+    }
+}
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            canvas: Color32::from_rgb(20, 20, 22),
+            grid: Color32::from_rgb(36, 36, 40),
+            grid_strong: Color32::from_rgb(54, 54, 60),
+            axis_text: Color32::from_rgb(150, 150, 158),
+            card: Color32::from_rgb(38, 38, 41),
+            card_stroke: Color32::from_rgb(52, 52, 57),
+            muted: Color32::from_rgb(140, 140, 148),
+            bar: Color32::from_rgb(40, 40, 43),
+            hover: Color32::from_rgb(56, 56, 61),
+            icon: Color32::from_rgb(208, 208, 214),
+            dark,
+        }
+    } else {
+        Palette {
+            canvas: Color32::from_rgb(255, 255, 255),
+            grid: Color32::from_rgb(234, 234, 237),
+            grid_strong: Color32::from_rgb(208, 208, 214),
+            axis_text: Color32::from_rgb(96, 96, 104),
+            card: Color32::from_rgb(255, 255, 255),
+            card_stroke: Color32::from_rgb(222, 222, 226),
+            muted: Color32::from_rgb(112, 112, 120),
+            bar: Color32::from_rgb(250, 250, 250),
+            hover: Color32::from_rgb(232, 232, 235),
+            icon: Color32::from_rgb(60, 60, 66),
+            dark,
+        }
+    }
+}
+
+pub fn apply(ctx: &egui::Context, dark: bool) {
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    let pal = palette(dark);
+    if dark {
+        v.panel_fill = Color32::from_rgb(30, 30, 32);
+        v.window_fill = Color32::from_rgb(38, 38, 41);
+        v.extreme_bg_color = Color32::from_rgb(22, 22, 24);
+        v.faint_bg_color = Color32::from_rgb(36, 36, 39);
+        v.widgets.inactive.bg_fill = Color32::from_rgb(52, 52, 56);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 48, 52);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(62, 62, 67);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 58, 63);
+        v.widgets.active.bg_fill = Color32::from_rgb(70, 70, 76);
+        v.widgets.active.weak_bg_fill = Color32::from_rgb(66, 66, 72);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.card_stroke);
+    } else {
+        v.panel_fill = Color32::from_rgb(243, 243, 243);
+        v.window_fill = Color32::WHITE;
+        v.extreme_bg_color = Color32::from_rgb(250, 250, 250);
+        v.faint_bg_color = Color32::from_rgb(238, 238, 240);
+        v.widgets.inactive.bg_fill = Color32::from_rgb(232, 232, 235);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(234, 234, 237);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(222, 222, 226);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 224, 228);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.card_stroke);
+    }
+    for w in [&mut v.widgets.hovered, &mut v.widgets.active] {
+        w.bg_stroke = Stroke::NONE;
+        w.expansion = 0.0;
+    }
+    v.selection.bg_fill = if dark {
+        Color32::from_rgb(38, 79, 120)
+    } else {
+        Color32::from_rgb(204, 228, 247)
+    };
+    v.selection.stroke = Stroke::new(
+        1.0,
+        if dark {
+            Color32::from_rgb(170, 205, 240)
+        } else {
+            Color32::from_rgb(0, 84, 160)
+        },
+    );
+    v.hyperlink_color = ACCENT;
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(5);
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(4);
+    }
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(4);
+    ctx.set_visuals(v);
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.button_padding = egui::vec2(7.0, 2.0);
+        s.spacing.interact_size.y = 21.0;
+    });
+}
+
+/// "Nice" tick step (1-2-5 series) so that `span/step ≈ target`.
+pub fn nice_step(span: f64, target: f64) -> f64 {
+    if span <= 0.0 || !span.is_finite() {
+        return 1.0;
+    }
+    let raw = span / target.max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let n = raw / mag;
+    let m = if n < 1.5 {
+        1.0
+    } else if n < 3.5 {
+        2.0
+    } else if n < 7.5 {
+        5.0
+    } else {
+        10.0
+    };
+    m * mag
+}
+
+/// Use the platform UI font when available and add symbol fallbacks for icons.
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    use std::sync::Arc;
+    let mut fonts = FontDefinitions::default();
+    let dir = std::env::var("WINDIR")
+        .map(|w| format!("{w}/Fonts"))
+        .unwrap_or_else(|_| "C:/Windows/Fonts".into());
+    let load = |f: &str| std::fs::read(format!("{dir}/{f}")).ok();
+    if let Some(b) = load("segoeui.ttf") {
+        fonts
+            .font_data
+            .insert("ui".into(), Arc::new(FontData::from_owned(b)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "ui".into());
+    }
+    if let Some(b) = load("CascadiaMono.ttf") {
+        fonts
+            .font_data
+            .insert("mono".into(), Arc::new(FontData::from_owned(b)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "mono".into());
+    }
+    for f in ["seguisym.ttf", "seguiemj.ttf"] {
+        if let Some(b) = load(f) {
+            fonts
+                .font_data
+                .insert(f.into(), Arc::new(FontData::from_owned(b)));
+            for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts.families.entry(fam).or_default().push(f.into());
+            }
+        }
+    }
+    ctx.set_fonts(fonts);
+}

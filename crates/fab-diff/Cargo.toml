@@ -1,0 +1,11 @@
+[package]
+name = "fab-diff"
+description = "Compares two manufacturing packages by geometry, holes and connectivity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fab-geom.workspace = true
+fab-import.workspace = true
+rayon.workspace = true
