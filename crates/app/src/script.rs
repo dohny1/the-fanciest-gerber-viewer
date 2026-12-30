@@ -2,7 +2,7 @@
 //!
 //! `click x y`, `double x y`, `ctrl on` or `ctrl off`, `move x y`, `drag x y x y`, `scroll x y amount`, `type text`,
 //! `do ActionName`, `wait` (until idle and no panel is open), `frames n`, `shot file.png`, `report file.html`,
-//! `key cmd+shift+o` and `tap x y times` (through the system, macOS only), `hover file` and `drop file`,
+//! `key cmd+shift+o` and `tap x y times` (through the system, macOS only), `hover file` and `drop file` (several with `|` between),
 //! `swipe x y dx dy` (two fingers), `pinch x y factor`,
 //! `later ms step` (macOS only, also while a panel is open; the steps are in src/mac.rs),
 //! `menu file.txt` (macOS only), `state file.txt` (adds a line), `size width height`, `ribbon file.json` (what the last frame drew), `quit`
@@ -18,8 +18,8 @@ pub struct Script {
     pause: u32,
     /// Keys were pressed by the script. All others are not meant for it.
     keys: bool,
-    hovered: Option<std::path::PathBuf>,
-    dropped: Option<std::path::PathBuf>,
+    hovered: Vec<std::path::PathBuf>,
+    dropped: Vec<std::path::PathBuf>,
 }
 
 impl Script {
@@ -35,13 +35,13 @@ impl Script {
         }
         // Ignore the real mouse while the script runs.
         input.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
-        if let Some(f) = &self.hovered {
-            input.hovered_files = vec![egui::HoveredFile { path: Some(f.clone()), ..Default::default() }];
+        for f in &self.hovered {
+            input.hovered_files.push(egui::HoveredFile { path: Some(f.clone()), ..Default::default() });
         }
-        if let Some(f) = self.dropped.take() {
-            self.hovered = None;
+        for f in std::mem::take(&mut self.dropped) {
+            self.hovered.clear();
             input.hovered_files.clear();
-            input.dropped_files = vec![std::sync::Arc::new(Dropped(f))];
+            input.dropped_files.push(std::sync::Arc::new(Dropped(f)));
         }
         if !self.keys {
             input.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_)));
@@ -129,8 +129,8 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
             }]);
             s.pause = 12;
         }
-        "hover" => s.hovered = Some(rest.into()),
-        "drop" => s.dropped = Some(rest.into()),
+        "hover" => s.hovered = rest.split('|').map(Into::into).collect(),
+        "drop" => s.dropped = rest.split('|').map(Into::into).collect(),
         "swipe" => {
             s.events.push_back(vec![Event::PointerMoved(at(0))]);
             let wheel = |phase, delta| Event::MouseWheel {

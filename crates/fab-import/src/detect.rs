@@ -188,11 +188,6 @@ fn span_from_name(stem: &str) -> Option<(u32, u32)> {
 /// Side named by one word of a file name. Some programs write it together with the layer, as in
 /// `TopMask` or `Gerber_BottomSilkscreenLayer`.
 fn side_from_word(t: &str) -> Option<Side> {
-    match t {
-        "top" | "f" | "front" => return Some(Side::Top),
-        "bot" | "bottom" | "b" | "back" => return Some(Side::Bottom),
-        _ => {}
-    }
     const LAYER: [&str; 14] = [
         "copper", "mask", "soldermask", "resist", "solder", "paste", "solderpaste", "pastemask",
         "stencil", "silk", "silkscreen", "overlay", "legend", "",
@@ -270,7 +265,7 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
     if has(&["fab", "asy", "assy", "assembly", "courtyard", "crtyd"]) {
         return Role::Drawing;
     }
-    if part(&["adhes", "glue"]) {
+    if part(&["adhes"]) || tokens.last() == Some(&"glue") {
         return Role::Unknown;
     }
     if part(&["outline", "border", "edge_cuts", "edge.cuts", "profile"]) {
@@ -285,24 +280,52 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
         "ssb" => return Role::Silk(Bottom),
         _ => {}
     }
-    // The layer comes last: `front_panel-B_Cu` is the bottom of a board called front panel.
-    // A lone `f` or `b` is weaker than a word: as the last token it only counts when nothing else
-    // names a layer, and after `rev` it is a revision, as in `board_top_rev_b`.
-    let letter = |i: usize| matches!(tokens[i], "f" | "b");
-    let revision = |i: usize| i > 0 && matches!(tokens[i - 1], "rev" | "revision" | "ver" | "version");
-    let last = tokens.len().checked_sub(1).filter(|i| letter(*i));
-    let order = (0..tokens.len()).rev().filter(|i| Some(*i) != last).chain(last);
-    for t in order.filter(|i| !(letter(*i) && revision(*i))).map(|i| tokens[i]) {
-        if let Some(r) = inner_from_word(t) {
-            return r;
+    // KiCad ends with the layer: `front_panel-B_Cu` is the bottom of a board called front panel.
+    // A letter after "rev" is not a side.
+    let letter = |i: usize| {
+        let revision = i > 0 && ["rev", "revision", "ver", "version", "v", "r", "issue"].contains(&tokens[i - 1]);
+        match tokens[i] {
+            "f" if !revision => Some(Top),
+            "b" if !revision => Some(Bottom),
+            _ => None,
         }
-        let Some(s) = side_from_word(t) else { continue };
-        // Before the mask, because of the paste mask.
+    };
+    let layer = |t: &&str| ["cu", "mask", "paste", "silks", "silkscreen"].contains(t);
+    if let Some(i) = tokens.iter().rposition(layer).and_then(|i| i.checked_sub(1)) {
+        if let Some(n) = number_after(tokens[i], &["in"]).filter(|n| (1..63).contains(n)) {
+            return Role::Inner(n + 1);
+        }
+        if let Some(s) = letter(i) {
+            return match tokens[i + 1] {
+                "cu" => Role::Copper(s),
+                "mask" => Role::Mask(s),
+                "paste" => Role::Paste(s),
+                _ => Role::Silk(s),
+            };
+        }
+    }
+    // Otherwise words say more than a lone letter, and "front" is often the name of a panel.
+    let word = |t: &&str| match *t {
+        "front" => Some(Top),
+        "back" => Some(Bottom),
+        _ => None,
+    };
+    let last = tokens.iter().rev();
+    let side = last.clone().find_map(|t| side_from_word(t)).or_else(|| last.clone().find_map(word));
+    let inner = || last.clone().find_map(|t| inner_from_word(t));
+    if let Some(r) = side.is_none().then(inner).flatten() {
+        return r;
+    }
+    if let Some(s) = side.or_else(|| (0..tokens.len()).rev().find_map(letter)) {
+        let paste_mask = part(&["pastemask", "paste_mask", "paste-mask", "paste mask"]);
+        if part(&["mask", "resist"]) && !paste_mask {
+            return Role::Mask(s);
+        }
         if part(&["paste", "stencil", "cream"]) {
             return Role::Paste(s);
         }
         // Altium calls the mask "Top Solder".
-        if part(&["mask", "resist", "solder"]) {
+        if tokens.iter().any(|t| t.ends_with("solder")) {
             return Role::Mask(s);
         }
         if part(&["silk", "legend", "overlay"]) {
@@ -350,6 +373,18 @@ mod tests {
             ("SilkTop.gbr", Role::Silk(Top)),
             ("Gerber_InnerLayer2.gbr", Role::Inner(3)),
             ("Laptop.gbr", Role::Unknown),
+            // Revisions, layer numbers and names of boards are not the side.
+            ("board_bottom_rev_f.gbr", Role::Copper(Bottom)),
+            ("board-F_Mask_rev_b.gbr", Role::Mask(Top)),
+            ("board_rev_b.gbr", Role::Unknown),
+            ("board_rev_b_L2.gbr", Role::Inner(2)),
+            ("board_L2_b.gbr", Role::Inner(2)),
+            ("bottom_L4.gbr", Role::Copper(Bottom)),
+            ("top_copper_back_panel.gbr", Role::Copper(Top)),
+            ("front_panel_bottom.gbr", Role::Copper(Bottom)),
+            ("soldering_station_top.gbr", Role::Copper(Top)),
+            ("glue_gun_top.gbr", Role::Copper(Top)),
+            ("toothpaste-F_Mask.gbr", Role::Mask(Top)),
             ("x.G2L", Role::Inner(2)),
         ] {
             assert_eq!(role_from_name(n, false), want, "{n}");

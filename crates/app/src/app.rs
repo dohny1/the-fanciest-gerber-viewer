@@ -1136,9 +1136,9 @@ impl App {
                 Request::Run(a) if self.search.is_some() && a != Search => {}
                 Request::Run(a) => self.run(a, ctx),
                 Request::Open(files) => {
-                    for (i, f) in packages(files).into_iter().enumerate() {
-                        self.load(if i > 0 { 1 } else { self.place_for_new() }, f, ctx);
-                    }
+                    let files = packages(files);
+                    let first = if files.len() == 2 { 0 } else { self.place_for_new() };
+                    files.into_iter().enumerate().for_each(|(i, f)| self.load(first + i, f, ctx));
                 }
                 Request::Recent(i) => self.open_recent(i, ctx),
                 Request::ForgetRecent => self.prefs.recent.clear(),
