@@ -932,6 +932,11 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     }
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux as system;
+#[cfg(target_os = "macos")]
+use crate::mac as system;
+
 /// Error or confirmation that waits for the user.
 pub fn message(app: &mut App, ctx: &egui::Context) {
     let Some((text, bad)) = app.message.clone() else { return };
@@ -941,15 +946,15 @@ pub fn message(app: &mut App, ctx: &egui::Context) {
         ui.add_space(4.0);
         ui.add(egui::Label::new(text).wrap());
         ui.add_space(8.0);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(f) = app.saved.as_ref().filter(|_| !bad) {
             return ui.columns(3, |c| {
                 let button = |ui: &mut Ui, name: &str| ui.vertical_centered_justified(|ui| ui.button(name).clicked()).inner;
-                let (show, find) = (button(&mut c[0], "Open"), button(&mut c[1], "Show in Finder"));
+                let (show, find) = (button(&mut c[0], "Open"), button(&mut c[1], if MAC { "Show in Finder" } else { "Show folder" }));
                 if show {
-                    crate::mac::show(f);
+                    system::show(f);
                 } else if find {
-                    crate::mac::reveal(f);
+                    system::reveal(f);
                 }
                 button(&mut c[2], "OK") || show || find
             });

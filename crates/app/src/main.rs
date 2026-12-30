@@ -5,6 +5,8 @@ mod canvas;
 mod copper;
 mod doc;
 mod gpu;
+#[cfg(target_os = "linux")]
+mod linux;
 mod look;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -28,6 +30,9 @@ fn main() -> eframe::Result {
     // The tabs share the title bar with the window buttons.
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    // The desktop finds the icon and the name by this. It is the name of the .desktop file.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("io.github.kamtar.gerber-viewer");
     // An app on a Mac brings its icon in the right shape and all sizes; an empty one leaves it alone.
     let icon = include_bytes!("../assets/icon.png");
     let bundled = cfg!(target_os = "macos")

@@ -2,7 +2,7 @@
 
 # The fanciest gerber viewer
 
-Opens PCB manufacturing packages (gerbers, drills, BOM and placement files; a zip, a folder or loose files), shows them, and tells you what is wrong with them. A desktop app for macOS and Windows, written in Rust with egui and wgpu. Everything stays on your computer.
+Opens PCB manufacturing packages (gerbers, drills, BOM and placement files; a zip, a folder or loose files), shows them, and tells you what is wrong with them. A desktop app for macOS, Windows and Linux, written in Rust with egui and wgpu. Everything stays on your computer.
 
 ![A finished board with solder mask, gold pads and print](docs/finished.png)
 
@@ -84,6 +84,14 @@ macos/bundle.sh
 makes `target/macos/Gerber Viewer.app`, to be moved to the Applications folder. It opens gerber and drill files from Finder, and folders, zips and tables with *Open With* or by dropping them on its icon. `macos/bundle.sh dmg` also makes a disk image.
 
 Two fingers on the trackpad move the board, pinching zooms. *View › Zoom by Scrolling on the Trackpad* changes that. A mouse wheel always zooms.
+
+### On Linux
+
+```
+linux/bundle.sh
+```
+
+makes `target/linux/gerber-viewer-<version>-<machine>.tar.gz`. Unpack it with `tar -xzf` into `~/.local`, and the viewer is in the application menu and in *Open With*. It runs on Wayland and X11 and needs a graphics driver with Vulkan or OpenGL. File dialogs come from the desktop through `xdg-desktop-portal`.
 
 ## Good to know
 

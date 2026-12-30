@@ -234,7 +234,7 @@ struct SystemFonts {
     symbols: Vec<Option<egui::FontData>>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn system_fonts() -> SystemFonts {
     let dir = std::env::var("WINDIR")
         .map(|w| format!("{w}/Fonts"))
@@ -245,6 +245,33 @@ fn system_fonts() -> SystemFonts {
         strong: load("seguisb.ttf"),
         mono: load("CascadiaMono.ttf"),
         symbols: vec![load("seguisym.ttf"), load("seguiemj.ttf")],
+    }
+}
+
+/// Whatever fontconfig has for the interface; without it, the fonts of egui stay.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_fonts() -> SystemFonts {
+    use egui::{FontData, FontTweak, epaint::text::VariationCoords};
+    let find = |family: &str, weight: Option<(u32, f32)>| {
+        let pattern = weight.map_or(family.to_string(), |w| format!("{family}:weight={}", w.0));
+        let out = std::process::Command::new("fc-match").args(["-f", "%{index}|%{variable}|%{file}", &pattern]).output().ok()?;
+        let out = String::from_utf8(out.stdout).ok()?;
+        let mut parts = out.splitn(3, '|');
+        let (index, variable, file) = (parts.next()?.parse::<u32>().ok()?, parts.next()? == "True", parts.next()?);
+        let mut font = FontData::from_owned(std::fs::read(file).ok()?);
+        // The upper half counts the named styles of a font that has all weights in one file.
+        font.index = index & 0xFFFF;
+        let Some((_, w)) = weight.filter(|_| variable || index > 0xFFFF) else { return Some(font) };
+        Some(font.tweak(FontTweak { coords: VariationCoords::new([(b"wght", w)]), ..Default::default() }))
+    };
+    // Regular and semibold, as fontconfig counts and as fonts do.
+    let (regular, semibold) = ((80, 400.0), (180, 600.0));
+    SystemFonts {
+        ui: find("system-ui", Some(regular)),
+        strong: find("system-ui", Some(semibold)),
+        mono: find("monospace", Some(regular)),
+        // Many fonts for text have no arrows: → ▲ ▼ ⌀
+        symbols: vec![find("sans-serif:charset=2192 25b2 25bc 2300", None)],
     }
 }
 

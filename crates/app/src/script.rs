@@ -71,6 +71,8 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let busy = app.busy().is_some();
     #[cfg(target_os = "macos")]
     let busy = busy || crate::mac::panel_open();
+    #[cfg(target_os = "linux")]
+    let busy = busy || crate::linux::dialog_open();
     let s = app.script();
     if s.lines.is_empty() {
         return;

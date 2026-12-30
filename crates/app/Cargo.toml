@@ -20,6 +20,12 @@ rfd = { version = "0.17", default-features = false }
 serde = { version = "1", features = ["derive"] }
 png = { version = "0.18", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["clipboard"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# Wayland is loaded when it is there, and windows get a title bar where the desktop draws none.
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita", "wayland-dlopen"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
 objc2 = "0.6"

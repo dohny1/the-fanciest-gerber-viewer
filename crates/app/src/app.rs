@@ -865,6 +865,8 @@ impl App {
             Differences | Swipe | SideBySide | Blink | Holes | NextChange | PreviousChange
             | ExportReport => self.compared.is_some(),
             Accept | Reject => self.change.is_some(),
+            // The windows there do not say what the desktop uses.
+            FollowSystem => !cfg!(target_os = "linux"),
             _ => true,
         }
     }
@@ -1068,7 +1070,7 @@ impl App {
         }
     }
 
-    /// Show a dialog and use what was chosen in it. On macOS that happens in a later frame.
+    /// Show a dialog and use what was chosen in it. On macOS and Linux that happens in a later frame.
     #[cfg(target_os = "macos")]
     fn ask<T: Send + 'static>(
         &mut self,
@@ -1079,7 +1081,17 @@ impl App {
         crate::mac::ask(dialog, then);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    fn ask<T: Send + 'static>(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: impl FnOnce() -> Option<T> + Send + 'static,
+        then: impl FnOnce(&mut App, T, &egui::Context) + Send + 'static,
+    ) {
+        crate::linux::ask(ctx, dialog, then);
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn ask<T>(&mut self, ctx: &egui::Context, dialog: impl FnOnce() -> Option<T>, then: impl FnOnce(&mut App, T, &egui::Context)) {
         if let Some(v) = dialog() {
             then(self, v, ctx);
@@ -1304,6 +1316,10 @@ impl eframe::App for App {
         self.keys(&ctx);
         #[cfg(target_os = "macos")]
         self.requests(&ctx);
+        #[cfg(target_os = "linux")]
+        if let Some(then) = crate::linux::answer() {
+            then(self, &ctx);
+        }
         self.lights = window_buttons(frame, &ctx);
         if self.finished && self.tab == Tab::View {
             self.doc_mut().into_iter().for_each(Doc::want_look);
