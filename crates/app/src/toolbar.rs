@@ -1,9 +1,28 @@
 //! Tab row, ribbon and command search.
 
-use crate::app::{Action, App, Mode, Tab};
+use crate::app::{Action, App, MAC, Mode, Tab};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Margin, RichText, Stroke, Ui, vec2};
 use fab_diff::Transform;
 use ribbon::{Cmd, Icon, Palette, Room, group, icons, large, stack, tabs, theme};
+
+/// Space above the tabs. On a Mac they are in the title bar, next to the window buttons.
+const TOP: i8 = if MAC { 7 } else { 3 };
+/// Where the tab row is, for the window buttons.
+#[cfg(target_os = "macos")]
+pub const ROW: egui::Rangef = egui::Rangef { min: TOP as f32, max: TOP as f32 + 26.0 };
+
+/// The title bar is gone, so the free space in the tab row does its work.
+fn title_bar(ui: &Ui) {
+    let r = ui.max_rect();
+    let r = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(r.right() + 8.0, TOP as f32 + 26.0));
+    let resp = ui.interact(r, ui.scope_id().with("title bar"), egui::Sense::click_and_drag());
+    if resp.double_clicked() {
+        let large = ui.input(|i| i.viewport().maximized == Some(true));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!large));
+    } else if resp.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
 
 fn cmd<'a>(app: &App, icon: Icon, a: Action) -> Cmd<'a> {
     let (label, tip, key) = a.info();
@@ -17,28 +36,36 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let margin = |t, b| Margin { left: 6, right: 8, top: t, bottom: b };
     let mut tab = egui::Rect::NOTHING;
     egui::Panel::top("tabs")
-        .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(margin(3, 0)))
+        .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(margin(TOP, 0)))
         .show_separator_line(false)
         .show(ui, |ui| {
+            if MAC {
+                title_bar(ui);
+            }
             ui.horizontal(|ui| {
+                if app.lights > 0.0 {
+                    ui.add_space(app.lights);
+                }
                 let (clicked, active) = tabs(ui, &pal, &["View", "Compare"], app.tab as usize);
                 tab = active;
                 if let Some(i) = clicked {
                     run.push([Action::TabView, Action::TabCompare][i]);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let key = |a: Action| app.keyboard.label(a.info().2);
                     let (icon, tip) = if app.prefs.compact {
-                        (Icon::ChevronDown, "Show the full ribbon  (Ctrl+F1)")
+                        (Icon::ChevronDown, "Show the full ribbon")
                     } else {
-                        (Icon::ChevronUp, "Make the ribbon one row high  (Ctrl+F1)")
+                        (Icon::ChevronUp, "Make the ribbon one row high")
                     };
-                    if icons::button(ui, icon, pal.muted, tip).clicked() {
+                    let tip = format!("{tip}  ({})", key(Action::Compact));
+                    if icons::button(ui, icon, pal.muted, &tip).clicked() {
                         run.push(Action::Compact);
                     }
                     if icons::button(ui, Icon::Theme, pal.muted, "Light or dark").clicked() {
                         run.push(Action::Theme);
                     }
-                    if ribbon::search_box(ui, &pal).clicked() {
+                    if ribbon::search_box(ui, &pal, &key(Action::Search)).clicked() {
                         run.push(Action::Search);
                     }
                     let name = match (&app.docs, app.tab) {
@@ -47,7 +74,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     };
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(12.0);
-                        ui.add(egui::Label::new(RichText::new(name).color(pal.muted)).truncate());
+                        // Not selectable, or it could not be used to move the window.
+                        ui.add(egui::Label::new(RichText::new(name).color(pal.muted)).truncate().selectable(false));
                     });
                 });
             });
@@ -98,7 +126,7 @@ impl Bar<'_> {
     /// Columns of up to three small buttons.
     fn small(self, app: &App, ui: &mut Ui, items: &[Item], run: &mut Vec<Action>) {
         for part in items.chunks(3) {
-            self.stack(ui, part.iter().map(|&(icon, a, on)| (a, cmd(app, icon, a).on(on))).collect(), run);
+            self.stack(ui, part.iter().map(|&(icon, a, on)| (a, cmd(app, icon, a).on(on && app.enabled(a)))).collect(), run);
         }
     }
 
@@ -120,7 +148,7 @@ impl Bar<'_> {
             return self.small(app, ui, items, run);
         }
         for &(icon, a, on) in items {
-            if large(ui, self.pal, self.compact, cmd(app, icon, a).on(on)) {
+            if large(ui, self.pal, self.compact, cmd(app, icon, a).on(on && app.enabled(a))) {
                 run.push(a);
             }
         }
@@ -133,11 +161,13 @@ fn view(app: &App, ui: &mut Ui, bar: Bar, run: &mut Vec<Action>) {
     let Bar { pal, compact, .. } = bar;
     group(ui, pal, compact, "Package", |ui| {
         bar.large(app, ui, Room::Narrow, &[(Icon::Open, Action::Open, false)], run);
-        bar.small(app, ui, &[
+        let more = [
             (Icon::Folder, Action::OpenFolder, false),
             (Icon::Plus, Action::AddFiles, false),
             (Icon::Differences, Action::OpenChanged, false),
-        ], run);
+        ];
+        // Open takes folders too on a Mac.
+        bar.small(app, ui, &more[MAC as usize..], run);
     });
     if app.docs.iter().all(Option::is_some) {
         group(ui, pal, compact, "Shown", |ui| {
@@ -169,7 +199,8 @@ fn view(app: &App, ui: &mut Ui, bar: Bar, run: &mut Vec<Action>) {
         bar.large(app, ui, Room::Wide, &STEP, run);
         bar.large(app, ui, Room::Normal, &[
             (Icon::Grid, Action::Multiview, app.multi),
-            (Icon::Eye, Action::Xray, app.xray),
+            (Icon::Eye, Action::Xray, app.xray && !app.finished),
+            (Icon::Board, Action::Finished, app.finished),
         ], run);
     });
     group(ui, pal, compact, "Parts", |ui| {
@@ -199,7 +230,12 @@ fn compare(app: &mut App, ui: &mut Ui, bar: Bar, run: &mut Vec<Action>) {
         }
         let more = [(Icon::Folder, Action::OpenChangedFolder), (Icon::Swap, Action::Swap)]
             .map(|(icon, a)| (a, cmd(app, icon, a).mark(a == Action::OpenChangedFolder)));
-        bar.stack(ui, more.into(), run);
+        if MAC {
+            // The buttons before take folders as well, so this one is left alone.
+            bar.large(app, ui, Room::Normal, &[(Icon::Swap, Action::Swap, false)], run);
+        } else {
+            bar.stack(ui, more.into(), run);
+        }
     });
     group(ui, pal, compact, "Show", |ui| {
         let modes = [
@@ -278,7 +314,7 @@ fn settings(app: &mut App, ui: &mut Ui, pal: &Palette, compact: bool) {
     }
 }
 
-/// Command search, opened with Ctrl+K.
+/// Command search.
 pub fn search(app: &mut App, ctx: &egui::Context) {
     let Some((mut text, mut at)) = app.search.take() else { return };
     let pal = theme::palette(app.prefs.dark);
@@ -305,7 +341,8 @@ pub fn search(app: &mut App, ctx: &egui::Context) {
     }
     let r = egui::Modal::new(egui::Id::unique("search")).show(ctx, |ui| {
         ui.set_width(430.0);
-        let e = egui::TextEdit::singleline(&mut text).hint_text("Search commands").desired_width(f32::INFINITY);
+        let hint = RichText::new("Search commands").size(16.0);
+        let e = egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(f32::INFINITY);
         let r = ui.add(e.font(FontId::proportional(16.0)));
         r.request_focus();
         if r.changed() {
@@ -325,7 +362,8 @@ pub fn search(app: &mut App, ctx: &egui::Context) {
                 let (l, c) = (rect.left() + 8.0, rect.top());
                 let left = egui::Align2::LEFT_CENTER;
                 p.text(egui::pos2(l, c + 12.0), left, name, FontId::proportional(13.5), strong);
-                p.text(egui::pos2(l, c + 28.0), left, tip, FontId::proportional(11.5), pal.muted);
+                let g = crate::panels::elided(ui, tip, 11.5, pal.muted, rect.width() - 16.0);
+                p.galley(egui::pos2(l, c + 28.0 - g.size().y / 2.0), g, pal.muted);
                 let right = egui::pos2(rect.right() - 8.0, c + 12.0);
                 p.text(right, egui::Align2::RIGHT_CENTER, key, FontId::proportional(12.0), pal.muted);
                 if i == at && (up || down) {

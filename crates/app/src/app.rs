@@ -10,13 +10,23 @@ use fab_import::{Role, Side};
 use ribbon::theme;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Some things are named and done differently on a Mac.
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// How many packages to remember.
+const RECENT: usize = 8;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
     pub dark: bool,
+    /// Light or dark as the system is, until the user chooses.
+    pub follow_system: bool,
+    /// Two fingers on a trackpad zoom instead of moving the board.
+    pub scroll_zooms: bool,
     pub compact: bool,
     pub mils: bool,
     /// Parts table open, placement markers shown.
@@ -27,13 +37,33 @@ pub struct Prefs {
     /// Pads, tracks and zones in the X-ray, in percent.
     pub xray: [f32; 3],
     pub tolerance_um: f64,
+    /// Solder mask of the finished board, by place in [`crate::look::MASKS`], and its plating.
+    pub mask: usize,
+    pub tin: bool,
+    /// Packages opened before, the latest first.
+    pub recent: Vec<Vec<PathBuf>>,
     /// Decisions per pair of packages, then per change.
     pub reviews: HashMap<String, HashMap<String, (Option<bool>, String)>>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { dark: true, compact: false, mils: false, parts: false, markers: false, transparency: 20.0, xray: [10.0, 10.0, 75.0], tolerance_um: 5.0, reviews: HashMap::new() }
+        Prefs {
+            dark: true,
+            follow_system: MAC,
+            scroll_zooms: false,
+            compact: false,
+            mils: false,
+            parts: false,
+            markers: false,
+            transparency: 20.0,
+            xray: [10.0, 10.0, 75.0],
+            tolerance_um: 5.0,
+            mask: 0,
+            tin: false,
+            recent: Vec::new(),
+            reviews: HashMap::new(),
+        }
     }
 }
 
@@ -74,6 +104,7 @@ pub enum Action {
     LayerDown,
     Multiview,
     Xray,
+    Finished,
     Parts,
     Placement,
     TabView,
@@ -90,6 +121,8 @@ pub enum Action {
     ExportReport,
     Units,
     Theme,
+    FollowSystem,
+    ScrollZooms,
     Compact,
     Search,
     Cancel,
@@ -112,6 +145,7 @@ impl Action {
             ZoomIn => ("Zoom in", "Closer: show less of the board", "+"),
             ZoomOut => ("Zoom out", "Further away: show more of the board", "-"),
             Flip => ("From below", "Look at the board from below", "X"),
+            Measure if MAC => ("Measure", "Measure a distance. Snaps to pad centres and edges; hold ⌥ to place freely", "M"),
             Measure => ("Measure", "Measure a distance. Snaps to pad centres and edges; hold Alt to place freely", "M"),
             LayersTop => ("Top", "Show the top side", "1"),
             LayersBottom => ("Bottom", "Show the bottom side", "2"),
@@ -120,8 +154,10 @@ impl Action {
             LayersAll => ("All", "Show every layer", "5"),
             LayerUp => ("Layer up", "Go to the layer above", "["),
             LayerDown => ("Layer down", "Go to the layer below", "]"),
+            Multiview if MAC => ("Multiview", "Show the selected layers next to each other, and back. ⌘-click layers in the list to select several", "V"),
             Multiview => ("Multiview", "Show the selected layers next to each other, and back. Ctrl+click layers in the list to select several", "V"),
             Xray => ("X-ray", "See through all copper layers, with tracks and zones apart. Click copper to follow its net", "Q"),
+            Finished => ("Finished", "Show the finished board with its solder mask, plating and print. Look from below to see the other side", "L"),
             Parts => ("Parts list", "Show the table of parts with values, positions and checks", "T"),
             Placement => ("Placement", "Show where the placement file puts the parts and how they are turned", "6"),
             TabView => ("View tab", "Look at one package", ""),
@@ -138,25 +174,27 @@ impl Action {
             ExportReport => ("Export report", "Save the comparison and your decisions as a web page", "Ctrl+E"),
             Units => ("Units", "Switch between millimetres and mils", "U"),
             Theme => ("Light or dark", "Switch between light and dark", ""),
-            Compact => ("Compact ribbon", "Make the ribbon one row high", "Ctrl+F1"),
+            FollowSystem => ("Match system", "Light or dark, whichever the system uses", ""),
+            ScrollZooms => ("Zoom by scrolling", "Two fingers on the trackpad zoom instead of moving the board", ""),
+            // The function keys do other things on a Mac.
+            Compact => ("Compact ribbon", "Make the ribbon one row high", if MAC { "Ctrl+Alt+R" } else { "Ctrl+F1" }),
             Search => ("Search", "Search every action", "Ctrl+K"),
             Cancel => ("Cancel", "Leave the tool or clear the selection", "Esc"),
         }
     }
 
-    pub const ALL: [Action; 40] = [
+    pub const ALL: [Action; 43] = [
         Open, OpenFolder, AddFiles, OpenChanged, OpenChangedFolder, Swap, ShowOther, Fit, ZoomIn,
         ZoomOut, Flip, Measure, LayersTop, LayersBottom, LayersCopper, LayersDrills, LayersAll,
-        LayerUp, LayerDown, Multiview, Xray, Parts, Placement, TabView, TabCompare, Differences, Swipe, SideBySide, Blink, Holes,
-        NextChange, PreviousChange, Accept, Reject, ExportReport, Units, Theme, Compact, Search,
-        Cancel,
+        LayerUp, LayerDown, Multiview, Xray, Finished, Parts, Placement, TabView, TabCompare, Differences, Swipe, SideBySide, Blink, Holes,
+        NextChange, PreviousChange, Accept, Reject, ExportReport, Units, Theme,
+        FollowSystem, ScrollZooms, Compact, Search, Cancel,
     ];
 
     fn pressed(self, i: &mut egui::InputState) -> bool {
         let keys: &[(Modifiers, Key)] = match self {
             Open => &[(Modifiers::COMMAND, Key::O)],
             OpenChanged => &[(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O)],
-            ShowOther => &[(Modifiers::NONE, Key::Tab)],
             Fit => &[(Modifiers::NONE, Key::F), (Modifiers::NONE, Key::Home)],
             ZoomIn => &[(Modifiers::NONE, Key::Plus), (Modifiers::NONE, Key::Equals)],
             ZoomOut => &[(Modifiers::NONE, Key::Minus)],
@@ -171,6 +209,7 @@ impl Action {
             LayerDown => &[(Modifiers::NONE, Key::CloseBracket), (Modifiers::NONE, Key::PageDown)],
             Multiview => &[(Modifiers::NONE, Key::V)],
             Xray => &[(Modifiers::NONE, Key::Q)],
+            Finished => &[(Modifiers::NONE, Key::L)],
             Parts => &[(Modifiers::NONE, Key::T)],
             Placement => &[(Modifiers::NONE, Key::Num6)],
             Differences => &[(Modifiers::NONE, Key::D)],
@@ -184,9 +223,11 @@ impl Action {
             Reject => &[(Modifiers::NONE, Key::R)],
             ExportReport => &[(Modifiers::COMMAND, Key::E)],
             Units => &[(Modifiers::NONE, Key::U)],
+            Compact if MAC => &[(Modifiers::COMMAND.plus(Modifiers::ALT), Key::R)],
             Compact => &[(Modifiers::COMMAND, Key::F1)],
             Search => &[(Modifiers::COMMAND, Key::K)],
             Cancel => &[(Modifiers::NONE, Key::Escape)],
+            // Tab is taken in `raw_input_hook` for ShowOther.
             _ => &[],
         };
         keys.iter().any(|(m, k)| i.consume_key(*m, *k))
@@ -216,6 +257,8 @@ pub struct App {
     /// Every selected layer in a pane of its own.
     pub multi: bool,
     pub xray: bool,
+    /// The View tab shows the finished board instead of its layers.
+    pub finished: bool,
     pub net_filter: String,
     pub scroll_to_net: bool,
     /// Layer whose pane is under the pointer.
@@ -259,6 +302,16 @@ pub struct App {
     entered: Option<usize>,
     pub search: Option<(String, usize)>,
     pub message: Option<(String, bool)>,
+    /// Report that the message is about.
+    pub saved: Option<PathBuf>,
+    /// Tab was pressed to see the other package.
+    other: bool,
+    /// Whether the last scrolling came from a trackpad: its tail does not say so any more.
+    pub trackpad: bool,
+    /// Room for the window buttons in the tab row.
+    pub lights: f32,
+    #[cfg(target_os = "macos")]
+    menu: Option<crate::mac::Menu>,
     #[cfg(feature = "script")]
     script: crate::script::Script,
 }
@@ -272,6 +325,7 @@ impl App {
         if !(0.5..=1000.0).contains(&prefs.tolerance_um) {
             prefs.tolerance_um = 5.0;
         }
+        prefs.mask = prefs.mask.min(crate::look::MASKS.len() - 1);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, prefs.dark);
         let mut app = App {
@@ -283,6 +337,7 @@ impl App {
             mode: Mode::Differences,
             multi: false,
             xray: false,
+            finished: false,
             net_filter: String::new(),
             scroll_to_net: false,
             pane: None,
@@ -316,11 +371,21 @@ impl App {
             entered: None,
             search: None,
             message: None,
+            saved: None,
+            other: false,
+            trackpad: false,
+            lights: 0.0,
+            #[cfg(target_os = "macos")]
+            menu: crate::mac::Menu::install(&cc.egui_ctx),
             #[cfg(feature = "script")]
             script: crate::script::Script::from_env(),
         };
-        for (i, f) in files.into_iter().take(2).enumerate() {
-            app.load(i, vec![f], &cc.egui_ctx);
+        if files.len() > 2 {
+            app.load(0, files, &cc.egui_ctx);
+        } else {
+            for (i, f) in files.into_iter().enumerate() {
+                app.load(i, vec![f], &cc.egui_ctx);
+            }
         }
         Ok(app)
     }
@@ -368,6 +433,9 @@ impl App {
                         Ok(mut d) => {
                             d.xray(self.xray);
                             self.set_multi(false);
+                            self.remember(&d.paths);
+                            // Files were added to the open package, so nothing new to compare.
+                            let added = self.docs[which].as_ref().is_some_and(|old| old.paths.iter().all(|p| d.paths.contains(p)));
                             self.docs[which] = Some(d);
                             self.measured.clear();
                             // The changed package joins what is open already, so stay there.
@@ -375,14 +443,14 @@ impl App {
                                 self.which = which;
                                 self.picked = None;
                                 self.part = None;
-                                self.fit = 3;
+                                self.fit = if added && !self.whole { self.fit } else { 3 };
                             }
                             self.placement = 0;
                             self.compared = None;
                             self.recompare = true;
                             if self.docs.iter().all(Option::is_some) {
                                 self.pair = usize::MAX;
-                                self.tab = Tab::Compare;
+                                self.tab = if added { self.tab } else { Tab::Compare };
                                 self.fit = if self.whole { 3 } else { self.fit };
                             }
                         }
@@ -500,8 +568,46 @@ impl App {
         let Some(d) = self.doc() else { return Vec::new() };
         let panes = self.panes();
         let mut v = d.layers();
-        v.retain(|i| if panes.is_empty() { d.shown(*i) } else { panes.iter().any(|p| d.drawn(Some(p.0), *i)) });
+        v.retain(|i| if panes.is_empty() { self.drawn(d, None, *i) } else { panes.iter().any(|p| d.drawn(Some(p.0), *i)) });
         v
+    }
+
+    /// Whether a layer of the open package can be seen in a pane, or in the normal view.
+    pub fn drawn(&self, d: &Doc, pane: Option<usize>, i: usize) -> bool {
+        if self.finished && pane.is_none() {
+            let r = &d.pkg.layers[i].role;
+            return *r == Role::Copper(self.facing()) || *r == Role::Silk(self.facing()) || r.is_drill();
+        }
+        d.drawn(pane, i)
+    }
+
+    /// Side of the board that is looked at.
+    pub fn facing(&self) -> Side {
+        if self.camera.flip { Side::Bottom } else { Side::Top }
+    }
+
+    /// Put a package first in the list of recent ones.
+    fn remember(&mut self, paths: &[PathBuf]) {
+        let r = &mut self.prefs.recent;
+        // With files added to it, a package replaces its earlier entry.
+        r.retain(|old| !old.iter().all(|p| paths.contains(p)));
+        r.insert(0, paths.to_vec());
+        r.truncate(RECENT);
+    }
+
+    pub fn open_recent(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(paths) = self.prefs.recent.get(index).cloned() else { return };
+        if let Some(gone) = paths.iter().find(|p| !p.exists()) {
+            self.message = Some((format!("{} is no longer there", gone.display()), true));
+            self.prefs.recent.remove(index);
+            return;
+        }
+        self.load(self.place_for_new(), paths, ctx);
+    }
+
+    /// Whether what is opened next is the original (0) or the changed package (1).
+    fn place_for_new(&self) -> usize {
+        (self.tab == Tab::Compare && self.docs[0].is_some() && self.docs[1].is_none()) as usize
     }
 
     pub fn set_multi(&mut self, on: bool) {
@@ -518,6 +624,13 @@ impl App {
         }
         self.multi = on;
         self.panes_changed();
+    }
+
+    /// Back to single layers.
+    pub fn leave_finished(&mut self) {
+        if std::mem::take(&mut self.finished) {
+            self.picked = None;
+        }
     }
 
     pub fn set_xray(&mut self, on: bool) {
@@ -541,6 +654,7 @@ impl App {
         // It may be on hidden layers only.
         let seen = self.on_screen();
         if !on.iter().any(|i| seen.contains(i)) && !self.multi {
+            self.finished = false;
             self.set_xray(true);
         }
         if look {
@@ -746,10 +860,13 @@ impl App {
             LayerUp | LayerDown => self.doc().is_some() && !(self.multi && self.tab == Tab::View),
             Multiview => self.doc().is_some_and(|d| d.layers().len() > 1),
             Xray => self.doc().is_some_and(|d| d.layers().iter().any(|i| d.pkg.layers[*i].role.is_copper())),
+            Finished => self.doc().is_some_and(|d| !d.layers().is_empty()),
             ShowOther | Swap | TabCompare => both || a == TabCompare,
             Differences | Swipe | SideBySide | Blink | Holes | NextChange | PreviousChange
             | ExportReport => self.compared.is_some(),
             Accept | Reject => self.change.is_some(),
+            // The windows there do not say what the desktop uses.
+            FollowSystem => !cfg!(target_os = "linux"),
             _ => true,
         }
     }
@@ -758,39 +875,25 @@ impl App {
         if !self.enabled(a) {
             return;
         }
-        let dialog = |title: &str| {
-            rfd::FileDialog::new().set_title(title).add_filter(
-                "Manufacturing files",
-                &["zip", "gbr", "ger", "drl", "xln", "exc", "nc", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko", "gm1", "gbrjob", "art", "txt", "csv", "xls", "xlsx", "mnt", "mnb", "pos"],
-            ).add_filter("All files", &["*"])
-        };
         match a {
-            Open => {
-                if let Some(f) = dialog("Open a package").pick_files() {
-                    self.load(0, f, ctx);
-                }
-            }
-            OpenChanged => {
-                if let Some(f) = dialog("Open the changed package").pick_files() {
-                    self.load(1, f, ctx);
-                }
-            }
+            Open => self.ask(ctx, || choose("Open a package"), |app, f, ctx| app.load(0, f, ctx)),
+            OpenChanged => self.ask(ctx, || choose("Open the changed package"), |app, f, ctx| app.load(1, f, ctx)),
             OpenFolder | OpenChangedFolder => {
-                if let Some(f) = rfd::FileDialog::new().set_title("Open a folder").pick_folder() {
-                    self.load((a == OpenChangedFolder) as usize, vec![f], ctx);
-                }
+                let to = (a == OpenChangedFolder) as usize;
+                let folder = || rfd::FileDialog::new().set_title("Open a folder").pick_folder();
+                self.ask(ctx, folder, move |app, f, ctx| app.load(to, vec![f], ctx));
             }
             AddFiles => {
-                if let (Some(d), Some(f)) = (self.doc(), dialog("Add files").pick_files()) {
-                    let mut paths = d.paths.clone();
-                    paths.extend(f);
-                    self.load(self.which, paths, ctx);
-                }
+                let to = self.which;
+                self.ask(ctx, || choose("Add files"), move |app, f, ctx| app.add(to, f, ctx));
             }
             Swap => {
                 self.set_multi(false);
                 self.docs.swap(0, 1);
                 self.picked = None;
+                // Both belong to the package that was shown until now.
+                self.part = None;
+                self.measured.clear();
                 self.fit = 3;
                 self.placement = 0;
                 self.compare_again();
@@ -851,6 +954,7 @@ impl App {
             }
             LayersTop | LayersBottom | LayersCopper | LayersDrills | LayersAll => {
                 self.set_multi(false);
+                self.leave_finished();
                 self.picked = None;
                 if let Some(d) = self.doc_mut() {
                     d.active = None;
@@ -878,15 +982,28 @@ impl App {
             Multiview => {
                 let on = !self.multi || self.tab != Tab::View;
                 self.enter(Tab::View);
+                self.leave_finished();
                 self.set_multi(on);
             }
             Xray => {
-                let on = !self.xray || self.tab != Tab::View;
+                let on = !self.xray || self.tab != Tab::View || self.finished;
                 self.enter(Tab::View);
+                self.leave_finished();
                 self.set_xray(on);
             }
-            LayerUp => self.step_layer(-1),
-            LayerDown => self.step_layer(1),
+            Finished => {
+                let on = !self.finished || self.tab != Tab::View;
+                self.enter(Tab::View);
+                self.set_multi(false);
+                self.picked = None;
+                self.finished = on;
+            }
+            LayerUp | LayerDown => {
+                if self.tab == Tab::View {
+                    self.leave_finished();
+                }
+                self.step_layer(if a == LayerUp { -1 } else { 1 });
+            }
             TabView => self.enter(Tab::View),
             TabCompare => self.enter(Tab::Compare),
             Differences => self.mode = Mode::Differences,
@@ -911,20 +1028,23 @@ impl App {
                 }
             }
             ExportReport => {
-                let file = rfd::FileDialog::new()
-                    .set_title("Save the report")
-                    .set_file_name("comparison.html")
-                    .add_filter("Web page", &["html"])
-                    .save_file();
-                if let Some(f) = file {
-                    self.export(&f);
-                }
+                let file = || {
+                    rfd::FileDialog::new()
+                        .set_title("Save the report")
+                        .set_file_name("comparison.html")
+                        .add_filter("Web page", &["html"])
+                        .save_file()
+                };
+                self.ask(ctx, file, |app, f, _| app.export(&f));
             }
             Units => self.prefs.mils = !self.prefs.mils,
             Theme => {
+                self.prefs.follow_system = false;
                 self.prefs.dark = !self.prefs.dark;
                 theme::apply(ctx, self.prefs.dark);
             }
+            FollowSystem => self.prefs.follow_system = !self.prefs.follow_system,
+            ScrollZooms => self.prefs.scroll_zooms = !self.prefs.scroll_zooms,
             Compact => self.prefs.compact = !self.prefs.compact,
             Search => {
                 self.search = if self.search.is_some() { None } else { Some(Default::default()) }
@@ -950,7 +1070,92 @@ impl App {
         }
     }
 
-    pub fn export(&mut self, path: &std::path::Path) {
+    /// Show a dialog and use what was chosen in it. On macOS and Linux that happens in a later frame.
+    #[cfg(target_os = "macos")]
+    fn ask<T: Send + 'static>(
+        &mut self,
+        _: &egui::Context,
+        dialog: impl FnOnce() -> Option<T> + 'static,
+        then: impl FnOnce(&mut App, T, &egui::Context) + Send + 'static,
+    ) {
+        crate::mac::ask(dialog, then);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ask<T: Send + 'static>(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: impl FnOnce() -> Option<T> + Send + 'static,
+        then: impl FnOnce(&mut App, T, &egui::Context) + Send + 'static,
+    ) {
+        crate::linux::ask(ctx, dialog, then);
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn ask<T>(&mut self, ctx: &egui::Context, dialog: impl FnOnce() -> Option<T>, then: impl FnOnce(&mut App, T, &egui::Context)) {
+        if let Some(v) = dialog() {
+            then(self, v, ctx);
+        }
+    }
+
+    /// Switched on, for the marks in the menu.
+    #[cfg(target_os = "macos")]
+    fn is_on(&self, a: Action) -> bool {
+        let compare = self.tab == Tab::Compare;
+        match a {
+            TabView => !compare,
+            TabCompare => compare,
+            Flip => self.camera.flip,
+            Measure => self.measuring,
+            Finished => !compare && self.finished,
+            Xray => !compare && self.xray && !self.finished,
+            Multiview => !compare && self.multi,
+            Parts => !compare && self.prefs.parts,
+            Placement => self.prefs.markers,
+            Differences => compare && self.mode == Mode::Differences,
+            Swipe => compare && self.mode == Mode::Swipe,
+            SideBySide => compare && self.mode == Mode::SideBySide,
+            Blink => compare && self.mode == Mode::Blink,
+            Holes => self.holes,
+            Units => self.prefs.mils,
+            Theme => self.prefs.dark,
+            FollowSystem => self.prefs.follow_system,
+            ScrollZooms => self.prefs.scroll_zooms,
+            Compact => self.prefs.compact,
+            _ => false,
+        }
+    }
+
+    /// The menu bar, and files opened in Finder.
+    #[cfg(target_os = "macos")]
+    fn requests(&mut self, ctx: &egui::Context) {
+        use crate::mac::{self, Request};
+        for r in mac::take() {
+            match r {
+                // Escape belongs to the search while it is open, and so does everything else.
+                Request::Run(a) if self.search.is_some() && a != Search => {}
+                Request::Run(a) => self.run(a, ctx),
+                Request::Open(files) => {
+                    let files = packages(files);
+                    let first = if files.len() == 2 { 0 } else { self.place_for_new() };
+                    files.into_iter().enumerate().for_each(|(i, f)| self.load(first + i, f, ctx));
+                }
+                Request::Recent(i) => self.open_recent(i, ctx),
+                Request::ForgetRecent => self.prefs.recent.clear(),
+                Request::Then(f) => f(self, ctx),
+            }
+        }
+        mac::update(Action::ALL.into_iter().map(|a| (a, self.enabled(a), self.is_on(a))).collect());
+        if let Some(m) = &mut self.menu {
+            let name = |v: &Vec<PathBuf>| {
+                let (name, place) = describe_paths(v);
+                format!("{name} — {place}")
+            };
+            m.set_recent(self.prefs.recent.iter().map(name).collect());
+        }
+    }
+
+    pub fn export(&mut self, path: &Path) {
         let (Some(c), [Some(a), Some(b)]) = (&self.compared, &self.docs) else { return };
         let page = fab_diff::report::html(
             &c.c,
@@ -959,7 +1164,10 @@ impl App {
             &|x| self.decision(x),
         );
         self.message = Some(match std::fs::write(path, page) {
-            Ok(()) => (format!("Report saved to {}", path.display()), false),
+            Ok(()) => {
+                self.saved = Some(path.to_path_buf());
+                (format!("Report saved to {}", path.display()), false)
+            }
             Err(e) => (format!("The report could not be saved: {e}"), true),
         });
     }
@@ -967,7 +1175,14 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         self.keyboard.refresh();
         ctx.input_mut(|i| self.keyboard.place(i));
-        let typing = ctx.egui_wants_keyboard_input();
+        if std::mem::take(&mut self.other) {
+            self.run(ShowOther, ctx);
+        }
+        // A button reached with Tab does not need the letters.
+        let typing = ctx.text_edit_focused();
+        if !ctx.egui_wants_keyboard_input() && self.message.is_none() && self.search.is_none() {
+            self.arrows(ctx);
+        }
         for a in Action::ALL {
             // Longer combinations first is not needed: modifiers are matched below.
             if typing && !matches!(a, Search | Cancel) {
@@ -982,36 +1197,133 @@ impl App {
         }
     }
 
+    /// Move the board with the arrow keys.
+    fn arrows(&mut self, ctx: &egui::Context) {
+        if self.doc().is_none() {
+            return;
+        }
+        let count = |k: Key| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, k)) as f64;
+        let x = count(Key::ArrowRight) - count(Key::ArrowLeft);
+        let y = count(Key::ArrowUp) - count(Key::ArrowDown);
+        if x != 0.0 || y != 0.0 {
+            self.pan(egui::vec2(-60.0 * x as f32, 60.0 * y as f32));
+        }
+    }
+
+    /// Move the picture by that many points.
+    pub fn pan(&mut self, by: egui::Vec2) {
+        let c = &mut self.camera;
+        let m = if c.flip { -1.0 } else { 1.0 };
+        c.centre[0] -= m * by.x as f64 / c.zoom * fab_geom::NM_PER_MM;
+        c.centre[1] += by.y as f64 / c.zoom * fab_geom::NM_PER_MM;
+        self.whole &= by == egui::Vec2::ZERO;
+    }
+
+    /// Where dropped files go: a package, and whether they are added to what it has.
+    pub fn target(&self, files: &[PathBuf]) -> (usize, bool) {
+        // Loose tables belong to the package that is open.
+        let table = |p: &PathBuf| {
+            let e = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            matches!(e.as_str(), "csv" | "xls" | "xlsx" | "mnt" | "mnb" | "pos")
+        };
+        let to = if self.tab == Tab::Compare && self.docs[1].is_some() { 1 } else { self.which };
+        if self.docs[to].as_ref().is_some_and(|d| files.iter().all(table) && !d.pkg.layers.is_empty()) {
+            return (to, true);
+        }
+        // The second package dropped is the one to compare with.
+        let second = self.docs[0].is_some() && (self.tab == Tab::Compare || self.docs[1].is_none());
+        (second as usize, false)
+    }
+
+    fn add(&mut self, which: usize, files: Vec<PathBuf>, ctx: &egui::Context) {
+        let Some(d) = &self.docs[which] else { return };
+        let mut paths = d.paths.clone();
+        paths.extend(files.into_iter().filter(|f| !d.paths.contains(f)));
+        self.load(which, paths, ctx);
+    }
+
     fn dropped(&mut self, ctx: &egui::Context) {
         let files: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !files.is_empty() {
-            // The second package dropped is the one to compare with.
-            let which = if self.tab == Tab::Compare && self.docs[0].is_some() || self.docs[0].is_some() && self.docs[1].is_none() { 1 } else { 0 };
-            // Loose tables belong to the package that is open.
-            let table = |p: &PathBuf| {
-                let e = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-                matches!(e.as_str(), "csv" | "xls" | "xlsx" | "mnt" | "mnb" | "pos")
-            };
-            let to = if self.tab == Tab::Compare && self.docs[1].is_some() { 1 } else { self.which };
-            if let Some(d) = self.docs[to].as_ref().filter(|d| files.iter().all(table) && !d.pkg.layers.is_empty()) {
-                let mut paths = d.paths.clone();
-                paths.extend(files);
-                return self.load(to, paths, ctx);
-            }
-            self.load(which, files, ctx);
+        if files.is_empty() {
+            return;
+        }
+        match self.target(&files) {
+            (to, true) => self.add(to, files, ctx),
+            (to, false) => match &packages(files)[..] {
+                [a, b] => {
+                    self.load(0, a.clone(), ctx);
+                    self.load(1, b.clone(), ctx);
+                }
+                v => v.iter().for_each(|f| self.load(to, f.clone(), ctx)),
+            },
+        }
+    }
+
+    fn follow_system(&mut self, ctx: &egui::Context) {
+        let dark = ctx.system_theme().map(|t| t == egui::Theme::Dark);
+        if let Some(dark) = dark.filter(|d| self.prefs.follow_system && *d != self.prefs.dark) {
+            self.prefs.dark = dark;
+            theme::apply(ctx, dark);
         }
     }
 }
 
+/// Two archives are two packages to compare; anything else together is one.
+pub fn packages(files: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
+    let zip = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if files.len() == 2 && files.iter().all(zip) { files.into_iter().map(|f| vec![f]).collect() } else { vec![files] }
+}
+
+/// Name and folder of an opened package.
+pub fn describe_paths(v: &[PathBuf]) -> (String, String) {
+    let Some(first) = v.first() else { return Default::default() };
+    let name = first.file_name().unwrap_or(first.as_os_str()).to_string_lossy();
+    let name = match v.len() {
+        1 => name.into_owned(),
+        2 => format!("{name} and 1 more"),
+        n => format!("{name} and {} more", n - 1),
+    };
+    let place = first.parent().unwrap_or(Path::new(""));
+    let home = std::env::home_dir().and_then(|h| Some(Path::new("~").join(place.strip_prefix(h).ok()?)));
+    (name, home.as_deref().unwrap_or(place).display().to_string())
+}
+
+/// Ask for files. The panel of macOS takes folders as well.
+#[cfg(target_os = "macos")]
+fn choose(title: &str) -> Option<Vec<PathBuf>> {
+    // Without a filter: the extensions vary too much, and what is not listed could not be chosen.
+    rfd::FileDialog::new().set_title(title).pick_files_or_folders()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn choose(title: &str) -> Option<Vec<PathBuf>> {
+    let dialog = rfd::FileDialog::new().set_title(title).add_filter(
+        "Manufacturing files",
+        &["zip", "gbr", "ger", "drl", "xln", "exc", "nc", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko", "gm1", "gbrjob", "art", "txt", "csv", "xls", "xlsx", "mnt", "mnb", "pos"],
+    );
+    dialog.add_filter("All files", &["*"]).pick_files()
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(feature = "script")]
         crate::script::step(self, &ctx);
+        self.follow_system(&ctx);
         self.poll(&ctx);
         self.dropped(&ctx);
         self.keys(&ctx);
+        #[cfg(target_os = "macos")]
+        self.requests(&ctx);
+        #[cfg(target_os = "linux")]
+        if let Some(then) = crate::linux::answer() {
+            then(self, &ctx);
+        }
+        self.lights = window_buttons(frame, &ctx);
+        if self.finished && self.tab == Tab::View {
+            self.doc_mut().into_iter().for_each(Doc::want_look);
+        }
         crate::toolbar::show(self, ui);
         crate::panels::status(self, ui);
         match self.tab {
@@ -1022,6 +1334,7 @@ impl eframe::App for App {
             Tab::Compare => crate::panels::compare(self, ui),
         }
         crate::canvas::show(self, ui);
+        crate::canvas::drop_hint(self, &ctx);
         crate::toolbar::search(self, &ctx);
         crate::panels::message(self, &ctx);
     }
@@ -1030,10 +1343,37 @@ impl eframe::App for App {
         eframe::set_value(storage, "prefs", &self.prefs);
     }
 
-    #[cfg(feature = "script")]
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(feature = "script")]
         self.script.feed(input);
+        #[cfg(target_os = "macos")]
+        input.events.extend(crate::mac::events());
+        // Otherwise egui moves the focus into a text field as well, where all other keys end up.
+        if self.enabled(ShowOther) && self.search.is_none() && self.message.is_none() && !ctx.egui_wants_keyboard_input() {
+            input.events.retain(|e| {
+                let egui::Event::Key { key: Key::Tab, pressed, modifiers, .. } = e else { return true };
+                self.other |= *pressed && modifiers.is_none();
+                !modifiers.is_none()
+            });
+        }
     }
+}
+
+/// Puts the window buttons into the tab row and returns the room they take.
+#[cfg(target_os = "macos")]
+fn window_buttons(frame: &eframe::Frame, ctx: &egui::Context) -> f32 {
+    use raw_window_handle::HasWindowHandle;
+    if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+        return 0.0;
+    }
+    frame.set_traffic_lights_position(ctx, crate::toolbar::ROW, 12.0);
+    let room = frame.window_handle().ok().and_then(|h| eframe::WindowChromeMetrics::from_window_handle(&h.as_raw()));
+    room.map_or(78.0, |m| m.traffic_lights_size.x) / ctx.zoom_factor()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_buttons(_: &eframe::Frame, _: &egui::Context) -> f32 {
+    0.0
 }
 
 #[cfg(feature = "script")]

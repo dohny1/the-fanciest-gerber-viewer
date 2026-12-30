@@ -92,7 +92,22 @@ pub fn palette(dark: bool) -> Palette {
     }
 }
 
+/// Show the program light or dark, whatever the system does.
+///
+/// egui keeps a style for each and changes over when the system does, so both are set.
 pub fn apply(ctx: &egui::Context, dark: bool) {
+    for t in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.set_visuals_of(t, visuals(t == egui::Theme::Dark));
+    }
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.button_padding = egui::vec2(7.0, 2.0);
+        s.spacing.interact_size.y = 21.0;
+    });
+}
+
+fn visuals(dark: bool) -> Visuals {
     let mut v = if dark {
         Visuals::dark()
     } else {
@@ -114,11 +129,12 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     } else {
         v.panel_fill = Color32::from_rgb(243, 243, 243);
         v.window_fill = Color32::WHITE;
-        v.extreme_bg_color = Color32::from_rgb(250, 250, 250);
+        v.extreme_bg_color = Color32::WHITE;
         v.faint_bg_color = Color32::from_rgb(238, 238, 240);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(232, 232, 235);
+        // Also the box of a checkbox and the groove of a slider, on their own on a panel.
+        v.widgets.inactive.bg_fill = Color32::from_rgb(210, 210, 215);
         v.widgets.inactive.weak_bg_fill = Color32::from_rgb(234, 234, 237);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(222, 222, 226);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(196, 196, 202);
         v.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 224, 228);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.card_stroke);
     }
@@ -151,12 +167,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         w.corner_radius = CornerRadius::same(4);
     }
     v.widgets.noninteractive.corner_radius = CornerRadius::same(4);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        s.spacing.button_padding = egui::vec2(7.0, 2.0);
-        s.spacing.interact_size.y = 21.0;
-    });
+    v
 }
 
 /// "Nice" tick step (1-2-5 series) so that `span/step ≈ target`.
@@ -179,44 +190,106 @@ pub fn nice_step(span: f64, target: f64) -> f64 {
     m * mag
 }
 
+/// Font family for headings: the interface font in semibold, where the system has one.
+pub const STRONG: &str = "strong";
+
+pub fn strong(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(STRONG.into()))
+}
+
 /// Use the platform UI font when available and add symbol fallbacks for icons.
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
     let mut fonts = FontDefinitions::default();
+    let system = system_fonts();
+    let mut add = |name: &str, data: Option<FontData>, families: &[FontFamily], first: bool| {
+        let Some(data) = data else { return };
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        for f in families {
+            let v = fonts.families.entry(f.clone()).or_default();
+            v.insert(if first { 0 } else { v.len() }, name.into());
+        }
+    };
+    let (prop, mono) = (FontFamily::Proportional, FontFamily::Monospace);
+    add("ui", system.ui, std::slice::from_ref(&prop), true);
+    add("mono", system.mono, std::slice::from_ref(&mono), true);
+    for (i, data) in system.symbols.into_iter().enumerate() {
+        add(&format!("symbols {i}"), data, &[prop.clone(), mono.clone()], false);
+    }
+    // The same fallbacks as for everything else, so that no sign is missing in a heading.
+    let mut v = fonts.families.get(&prop).cloned().unwrap_or_default();
+    if let Some(data) = system.strong {
+        fonts.font_data.insert(STRONG.into(), Arc::new(data));
+        v.insert(0, STRONG.into());
+    }
+    fonts.families.insert(FontFamily::Name(STRONG.into()), v);
+    ctx.set_fonts(fonts);
+}
+
+struct SystemFonts {
+    ui: Option<egui::FontData>,
+    strong: Option<egui::FontData>,
+    mono: Option<egui::FontData>,
+    symbols: Vec<Option<egui::FontData>>,
+}
+
+#[cfg(windows)]
+fn system_fonts() -> SystemFonts {
     let dir = std::env::var("WINDIR")
         .map(|w| format!("{w}/Fonts"))
         .unwrap_or_else(|_| "C:/Windows/Fonts".into());
-    let load = |f: &str| std::fs::read(format!("{dir}/{f}")).ok();
-    if let Some(b) = load("segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("ui".into(), Arc::new(FontData::from_owned(b)));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "ui".into());
+    let load = |f: &str| std::fs::read(format!("{dir}/{f}")).ok().map(egui::FontData::from_owned);
+    SystemFonts {
+        ui: load("segoeui.ttf"),
+        strong: load("seguisb.ttf"),
+        mono: load("CascadiaMono.ttf"),
+        symbols: vec![load("seguisym.ttf"), load("seguiemj.ttf")],
     }
-    if let Some(b) = load("CascadiaMono.ttf") {
-        fonts
-            .font_data
-            .insert("mono".into(), Arc::new(FontData::from_owned(b)));
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, "mono".into());
+}
+
+/// Whatever fontconfig has for the interface; without it, the fonts of egui stay.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_fonts() -> SystemFonts {
+    use egui::{FontData, FontTweak, epaint::text::VariationCoords};
+    let find = |family: &str, weight: Option<(u32, f32)>| {
+        let pattern = weight.map_or(family.to_string(), |w| format!("{family}:weight={}", w.0));
+        let out = std::process::Command::new("fc-match").args(["-f", "%{index}|%{variable}|%{file}", &pattern]).output().ok()?;
+        let out = String::from_utf8(out.stdout).ok()?;
+        let mut parts = out.splitn(3, '|');
+        let (index, variable, file) = (parts.next()?.parse::<u32>().ok()?, parts.next()? == "True", parts.next()?);
+        let mut font = FontData::from_owned(std::fs::read(file).ok()?);
+        // The upper half counts the named styles of a font that has all weights in one file.
+        font.index = index & 0xFFFF;
+        let Some((_, w)) = weight.filter(|_| variable || index > 0xFFFF) else { return Some(font) };
+        Some(font.tweak(FontTweak { coords: VariationCoords::new([(b"wght", w)]), ..Default::default() }))
+    };
+    // Regular and semibold, as fontconfig counts and as fonts do.
+    let (regular, semibold) = ((80, 400.0), (180, 600.0));
+    SystemFonts {
+        ui: find("system-ui", Some(regular)),
+        strong: find("system-ui", Some(semibold)),
+        mono: find("monospace", Some(regular)),
+        // Many fonts for text have no arrows: → ▲ ▼ ⌀
+        symbols: vec![find("sans-serif:charset=2192 25b2 25bc 2300", None)],
     }
-    for f in ["seguisym.ttf", "seguiemj.ttf"] {
-        if let Some(b) = load(f) {
-            fonts
-                .font_data
-                .insert(f.into(), Arc::new(FontData::from_owned(b)));
-            for fam in [FontFamily::Proportional, FontFamily::Monospace] {
-                fonts.families.entry(fam).or_default().push(f.into());
-            }
-        }
+}
+
+/// San Francisco is one file with all weights and sizes in it.
+#[cfg(target_os = "macos")]
+fn system_fonts() -> SystemFonts {
+    use egui::{FontData, FontTweak, epaint::text::VariationCoords};
+    let load = |f: &str| std::fs::read(format!("/System/Library/Fonts/{f}")).ok();
+    let sf = load("SFNS.ttf").map(|b| FontData::from_owned(b).font);
+    // The cut for small text is wider and easier to read than the default, which is for titles.
+    let cut = |weight: f32| {
+        let coords = VariationCoords::new([(b"opsz", 17.0), (b"wght", weight)]);
+        sf.clone().map(|f| FontData::from_blob(f, 0).tweak(FontTweak { coords, ..Default::default() }))
+    };
+    SystemFonts {
+        ui: cut(400.0),
+        strong: cut(600.0),
+        mono: load("SFNSMono.ttf").map(FontData::from_owned),
+        symbols: vec![load("Apple Symbols.ttf").map(FontData::from_owned)],
     }
-    ctx.set_fonts(fonts);
 }

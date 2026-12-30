@@ -1,9 +1,10 @@
 //! The drawing area: pan, zoom, pick, measure and the ways to compare.
 
-use crate::app::{Action, App, Mode, Picked, Tab};
+use crate::app::{Action, App, MAC, Mode, Picked, Tab};
 use crate::copper::{NO_NET, PADS, TRACKS, ZONES};
 use crate::doc::{self, Doc};
 use crate::gpu::{Draw, Fill, Mesh, Scene};
+use crate::look;
 use crate::toolbar::mix;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -11,7 +12,7 @@ use eframe::egui::{
 use fab_diff::{Topic, Transform};
 use fab_geom::{BBox, NM_PER_MM, Pt};
 use fab_import::Role;
-use ribbon::{Palette, theme};
+use ribbon::{Icon, Palette, icons, theme};
 use std::sync::Arc;
 
 /// Points per millimetre.
@@ -57,6 +58,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .frame(egui::Frame::new().fill(pal.canvas))
         .show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
+            // A fitted board stays fitted when the window or a panel changes size.
+            if app.whole && app.fit == 0 && app.canvas.size() != rect.size() {
+                app.fit = 1;
+            }
             app.canvas = rect;
             let comparing = app.tab == Tab::Compare;
             if app.docs.iter().all(Option::is_none) || comparing && app.docs.iter().any(Option::is_none) {
@@ -101,8 +106,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if comparing {
                 compare_scene(app, ui, rect, &views, &pal);
                 crate::parts::draw_changes(app, ui, &views);
+                legend(app, ui, rect, &pal);
             } else if panes.is_empty() {
-                view_scene(app, ui, rect, None, 0, &pal);
+                if app.finished {
+                    finished_scene(app, ui, rect, &pal);
+                } else {
+                    view_scene(app, ui, rect, None, 0, &pal);
+                }
                 crate::parts::draw(app, ui, rect, None, &pal);
             } else {
                 for (k, (layer, v)) in panes.iter().enumerate() {
@@ -119,7 +129,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     return;
                 }
             }
-            tools(app, ui, &resp, view, &pal);
+            scale(app, ui, *views.last().unwrap_or(&rect), &pal);
+            tools(app, ui, &resp, view, &views, &pal);
         });
 }
 
@@ -159,14 +170,34 @@ fn pane_frame(app: &App, ui: &Ui, view: Rect, layer: usize, pal: &Palette) {
     }
 }
 
+/// Something takes a moment.
+fn waiting(ui: &Ui, rect: Rect, text: &str, pal: &Palette) {
+    let p = ui.painter().with_clip_rect(rect);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), pal.icon);
+    let at = rect.center() + vec2(0.0, 40.0);
+    egui::Spinner::new().paint_at(ui, Rect::from_center_size(at, vec2(26.0, 26.0)));
+}
+
 fn welcome(app: &mut App, ui: &mut Ui, rect: Rect, pal: &Palette) {
+    const WIDTH: f32 = 440.0;
+    const ROW: f32 = 38.0;
     let ctx = ui.ctx().clone();
     let second = app.tab == Tab::Compare && app.docs[0].is_some();
-    let mut run = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+    let busy = app.busy();
+    // What is open already is no choice for comparing with it.
+    let open = |v: &Vec<_>| app.docs.iter().flatten().any(|d| d.paths == *v);
+    let mut recent: Vec<(usize, (String, String))> =
+        app.prefs.recent.iter().enumerate().filter(|r| !open(r.1)).map(|(i, v)| (i, crate::app::describe_paths(v))).collect();
+    recent.truncate(if busy.is_some() { 0 } else { ((rect.height() - 280.0) / ROW).max(0.0) as usize });
+    let height = 190.0 + if recent.is_empty() { 0.0 } else { 44.0 + recent.len() as f32 * ROW };
+    let (mut run, mut chosen, mut forget) = (None, None, false);
+    let column = Rect::from_center_size(rect.center(), vec2(WIDTH, height)).translate(vec2(0.0, -rect.height() * 0.03));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space(rect.height() * 0.34);
-            if let Some((text, share)) = app.busy() {
+            let (r, _) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::hover());
+            icons::paint_accent(ui.painter(), Icon::Board, false, r, pal.muted, pal.tone(Icon::Board.hue()));
+            ui.add_space(8.0);
+            if let Some((text, share)) = busy {
                 ui.label(egui::RichText::new(text).size(17.0));
                 ui.add_space(8.0);
                 ui.add(egui::ProgressBar::new(share.unwrap_or(0.0)).desired_width(260.0));
@@ -177,29 +208,92 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect, pal: &Palette) {
             } else {
                 ("Open a manufacturing package", "Drop a zip, a folder or single gerber, drill, BOM and placement files here")
             };
-            ui.label(egui::RichText::new(title).size(21.0));
-            ui.add_space(2.0);
-            ui.colored_label(pal.muted, text);
-            ui.add_space(14.0);
+            ui.label(egui::RichText::new(title).font(theme::strong(20.0)).color(ui.visuals().strong_text_color()));
+            ui.add_space(1.0);
+            ui.label(egui::RichText::new(text).size(12.5).color(pal.muted));
+            ui.add_space(12.0);
+            let files = if second { Action::OpenChanged } else { Action::Open };
+            let folder = if second { Action::OpenChangedFolder } else { Action::OpenFolder };
+            // One panel asks for both on a Mac.
+            let buttons: &[(Action, &str)] = if MAC { &[(files, "Open…")] } else { &[(files, "Open files"), (folder, "Open folder")] };
             let w = 116.0;
             ui.horizontal(|ui| {
-                ui.add_space((rect.width() - 2.0 * w - 8.0) / 2.0);
-                let a = if second {
-                    [Action::OpenChanged, Action::OpenChangedFolder]
-                } else {
-                    [Action::Open, Action::OpenFolder]
-                };
-                for (a, name) in a.into_iter().zip(["Open files", "Open folder"]) {
-                    if ui.add_sized([w, 28.0], egui::Button::new(name)).clicked() {
-                        run = Some(a);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space((WIDTH - buttons.len() as f32 * (w + 8.0) + 8.0) / 2.0);
+                for (a, name) in buttons {
+                    let key = app.keyboard.label(a.info().2);
+                    let r = ui.add_sized([w, 28.0], egui::Button::new(*name));
+                    if if key.is_empty() { r } else { r.on_hover_text(key) }.clicked() {
+                        run = Some(*a);
                     }
                 }
             });
+            if recent.is_empty() {
+                return;
+            }
+            ui.add_space(22.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Recent").font(theme::strong(12.5)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let clear = egui::Button::new(egui::RichText::new("Clear").size(12.0).color(pal.muted)).frame(false);
+                    forget = ui.add(clear).on_hover_text("Empty this list").clicked();
+                });
+            });
+            for (i, (name, place)) in recent {
+                let (r, resp) = ui.allocate_exact_size(vec2(WIDTH, ROW), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                if resp.hovered() || resp.has_focus() {
+                    ui.painter().rect_filled(r, 5, pal.hover);
+                }
+                let line = |text: &str, size: f32, c: Color32, y: f32| {
+                    let g = crate::panels::elided(ui, text, size, c, WIDTH - 16.0);
+                    ui.painter().galley(r.min + vec2(8.0, y), g, c);
+                };
+                line(&name, 13.0, ui.visuals().strong_text_color(), 3.0);
+                line(&place, 11.5, pal.muted, 19.5);
+                if resp.clicked() {
+                    chosen = Some(i);
+                }
+            }
         });
     });
     if let Some(a) = run {
         app.run(a, &ctx);
     }
+    if let Some(i) = chosen {
+        app.open_recent(i, &ctx);
+    }
+    if forget {
+        app.prefs.recent.clear();
+    }
+}
+
+/// While files are held over the window: what happens when they are let go.
+pub fn drop_hint(app: &App, ctx: &egui::Context) {
+    let files: Vec<_> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect());
+    if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    // Two archives take both places, whatever is open.
+    let two = crate::app::packages(files.clone()).len() == 2;
+    let text = match app.target(&files) {
+        (_, true) => "Add to the open package",
+        _ if two && app.docs.iter().any(Option::is_some) => "Open these two instead and compare them",
+        _ if two => "Compare these two packages",
+        (0, _) if app.docs[0].is_some() => "Open instead of the original package",
+        (0, _) => "Open the package",
+        _ if app.docs[1].is_some() => "Open instead of the changed package",
+        _ => "Compare with the open package",
+    };
+    let pal = theme::palette(app.prefs.dark);
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+    let r = app.canvas.shrink(8.0);
+    p.rect(r, 10, pal.canvas.gamma_multiply(0.85), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+    p.rect_filled(r, 10, theme::ACCENT.gamma_multiply(0.10));
+    icons::paint_accent(&p, Icon::Import, false, Rect::from_center_size(r.center() - vec2(0.0, 34.0), vec2(44.0, 44.0)), pal.icon, theme::ACCENT);
+    p.text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, text, theme::strong(17.0), pal.icon);
 }
 
 fn navigate(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, rect: Rect) {
@@ -217,16 +311,20 @@ fn navigate(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, rect: Rec
             app.swipe = ((q.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
         }
     } else if resp.dragged() {
-        let d = resp.drag_delta();
-        let m = if app.camera.flip { -1.0 } else { 1.0 };
-        app.camera.centre[0] -= m * d.x as f64 / app.camera.zoom * NM_PER_MM;
-        app.camera.centre[1] += d.y as f64 / app.camera.zoom * NM_PER_MM;
-        app.whole &= d == egui::Vec2::ZERO;
+        app.pan(resp.drag_delta());
     }
     if resp.hovered() {
         let q = ui.input(|i| i.pointer.hover_pos());
-        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
-        let by = (scroll as f64 / 180.0).exp() * pinch as f64;
+        // With Ctrl or ⌘ held, egui reports scrolling as zooming.
+        let (scroll, pinch, source) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.scroll_source()));
+        if let Some(s) = source {
+            use egui::MouseWheelSource::{Momentum, Trackpad};
+            app.trackpad = matches!(s, Trackpad | Momentum);
+        }
+        // Two fingers move the board like everywhere else on a trackpad, a wheel zooms.
+        let moves = app.trackpad && !app.prefs.scroll_zooms;
+        app.pan(if moves { scroll } else { vec2(scroll.x, 0.0) });
+        let by = if moves { 1.0 } else { (scroll.y as f64 / 180.0).exp() } * pinch as f64;
         if let Some(q) = q.filter(|_| by != 1.0) {
             app.whole = false;
             // Keep the point under the pointer in place.
@@ -270,6 +368,54 @@ fn grid(app: &App, ui: &Ui, view: Rect, pal: &Palette) {
             }
         }
     }
+}
+
+/// A length to compare with, bottom right.
+fn scale(app: &App, ui: &Ui, view: Rect, pal: &Palette) {
+    let unit = if app.prefs.mils { 0.0254 } else { 1.0 };
+    let step = theme::nice_step(110.0 / app.camera.zoom / unit, 1.0);
+    let width = (step * unit * app.camera.zoom) as f32;
+    let short = |v: f64, unit: &str| format!("{} {unit}", (v * 1e6).round() / 1e6);
+    let text = match (app.prefs.mils, step) {
+        (true, s) if s >= 1000.0 => short(s / 1000.0, "in"),
+        (true, s) => short(s, "mil"),
+        (false, s) if s < 0.1 => short(s * 1000.0, "µm"),
+        (false, s) => short(s, "mm"),
+    };
+    let p = ui.painter().with_clip_rect(view);
+    let g = p.layout_no_wrap(text, FontId::proportional(11.5), pal.icon);
+    let size = vec2(width.max(g.size().x) + 16.0, 27.0);
+    let r = Align2::RIGHT_BOTTOM.anchor_size(view.max - vec2(8.0, 8.0), size);
+    p.rect_filled(r, 4, pal.canvas.gamma_multiply(0.8));
+    p.galley(pos2(r.center().x - g.size().x / 2.0, r.top() + 2.0), g, pal.icon);
+    let (y, s) = (r.bottom() - 6.0, Stroke::new(1.0, pal.icon));
+    let x = r.center().x - width / 2.0..=r.center().x + width / 2.0;
+    p.vline(*x.start(), y - 4.0..=y, s);
+    p.vline(*x.end(), y - 4.0..=y, s);
+    p.hline(x, y, s);
+}
+
+fn finished_scene(app: &App, ui: &Ui, rect: Rect, pal: &Palette) {
+    let Some(d) = app.doc() else { return };
+    let Some(all) = d.look.get() else { return waiting(ui, rect, "Making the board", pal) };
+    let face = all.face(app.facing());
+    let mask = &look::MASKS[app.prefs.mask];
+    let picked = app.picked.iter().filter(|q| q.which == app.which).flat_map(|q| &q.meshes);
+    let picked = picked.filter(|m| app.drawn(d, None, m.0)).map(|(_, class, mesh)| {
+        // A zone is nearly the whole board, which should still be seen.
+        let c = Color32::from_rgb(96, 208, 255);
+        (mesh.clone(), if *class == ZONES { c.gamma_multiply(0.4) } else { c })
+    });
+    let parts = [
+        (face.board.clone(), look::LAMINATE),
+        (face.mask.clone(), mask.base),
+        (face.covered.clone(), mask.raised),
+        (face.plated.clone(), if app.prefs.tin { look::TIN } else { look::GOLD }),
+    ];
+    let parts = parts.into_iter().chain(picked).chain([(face.print.clone(), mask.print)]);
+    let draw = |(mesh, color)| Draw { mesh, color, fill: Fill::Solid, place: Transform::IDENTITY, clip: rect };
+    let draws = parts.map(draw).collect();
+    Scene { rect, camera: app.camera, draws, slot: 0 }.show(&ui.painter().with_clip_rect(rect));
 }
 
 fn view_scene(app: &App, ui: &Ui, rect: Rect, pane: Option<usize>, slot: u32, pal: &Palette) {
@@ -324,14 +470,20 @@ fn view_scene(app: &App, ui: &Ui, rect: Rect, pane: Option<usize>, slot: u32, pa
     Scene { rect, camera: app.camera, draws, slot }.show(&ui.painter().with_clip_rect(rect));
 }
 
+/// Text on a small card.
+fn tag(p: &egui::Painter, pal: &Palette, at: Pos2, align: Align2, text: &str) {
+    let g = p.layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal.icon);
+    let r = align.anchor_size(at, g.size() + vec2(16.0, 8.0));
+    p.rect(r, 4, pal.card.gamma_multiply(0.93), Stroke::new(1.0, pal.card_stroke), StrokeKind::Inside);
+    p.galley(r.min + vec2(8.0, 4.0), g, pal.icon);
+}
+
 fn compare_scene(app: &mut App, ui: &Ui, rect: Rect, views: &[Rect], pal: &Palette) {
     let [Some(old), Some(new)] = &app.docs else { return };
     let painter = ui.painter().with_clip_rect(rect);
     let Some(c) = &app.compared else {
         if let Some((text, _)) = app.busy() {
-            painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), pal.icon);
-            let at = rect.center() + vec2(0.0, 40.0);
-            egui::Spinner::new().paint_at(ui, Rect::from_center_size(at, vec2(26.0, 26.0)));
+            waiting(ui, rect, &text, pal);
         }
         return;
     };
@@ -367,12 +519,7 @@ fn compare_scene(app: &mut App, ui: &Ui, rect: Rect, views: &[Rect], pal: &Palet
             holes(out, which, clip);
         }
     };
-    let tag = |at: Pos2, align: Align2, text: &str| {
-        let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal.icon);
-        let r = align.anchor_size(at, g.size() + vec2(16.0, 8.0));
-        painter.rect(r, 4, pal.card.gamma_multiply(0.93), Stroke::new(1.0, pal.card_stroke), StrokeKind::Inside);
-        painter.galley(r.min + vec2(8.0, 4.0), g, pal.icon);
-    };
+    let tag = |at: Pos2, align: Align2, text: &str| tag(&painter, pal, at, align, text);
     let (tl, tr) = (Align2::LEFT_TOP, Align2::RIGHT_TOP);
     let camera = app.camera;
     match app.mode {
@@ -434,12 +581,14 @@ fn compare_scene(app: &mut App, ui: &Ui, rect: Rect, views: &[Rect], pal: &Palet
         }
         Mode::Blink => {
             let t = ui.input(|i| i.time);
-            let which = (t / 0.7) as usize % 2;
+            const TIME: f64 = 0.7;
+            let which = (t / TIME) as usize % 2;
             let mut draws = Vec::new();
             side(&mut draws, which, rect);
             Scene { rect, camera, draws, slot: 0 }.show(&painter);
             tag(rect.min + vec2(10.0, 10.0), tl, ["Original", "Changed"][which]);
-            ui.ctx().request_repaint_after_secs(0.05);
+            // Nothing changes before the next turn; a little later, so that it has come.
+            ui.ctx().request_repaint_after_secs((TIME - t % TIME) as f32 + 0.005);
         }
     }
 
@@ -457,7 +606,12 @@ fn compare_scene(app: &mut App, ui: &Ui, rect: Rect, views: &[Rect], pal: &Palet
             }
         }
     }
+}
 
+/// What the colours mean, and whether the layer is missing in one package. Drawn last, above the markers.
+fn legend(app: &App, ui: &Ui, rect: Rect, pal: &Palette) {
+    let Some(l) = app.compared.as_ref().and_then(|c| c.c.layers.get(app.pair)) else { return };
+    let painter = ui.painter().with_clip_rect(rect);
     if app.mode == Mode::Differences {
         // Legend, bottom left.
         let entries = [("Unchanged", mix(pal.icon, pal.canvas, 0.58), 0), ("Removed", REMOVED, 1), ("Added", ADDED, 2)];
@@ -484,11 +638,12 @@ fn compare_scene(app: &mut App, ui: &Ui, rect: Rect, views: &[Rect], pal: &Palet
     }
     if l.old.is_none() || l.new.is_none() {
         let which = if l.old.is_none() { "original" } else { "changed" };
-        tag(pos2(rect.center().x, rect.bottom() - 12.0), Align2::CENTER_BOTTOM, &format!("{} is not in the {which} package", l.role.label()));
+        let text = format!("{} is not in the {which} package", l.role.label());
+        tag(&painter, pal, pos2(rect.center().x, rect.bottom() - 12.0), Align2::CENTER_BOTTOM, &text);
     }
 }
 
-fn tools(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, pal: &Palette) {
+fn tools(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, views: &[Rect], pal: &Palette) {
     let p = ui.painter().with_clip_rect(view);
     if app.measuring {
         let free = ui.input(|i| i.modifiers.alt);
@@ -506,18 +661,21 @@ fn tools(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, pal: &Palett
             app.measured.push(q);
         }
         let line = Stroke::new(1.5, theme::WARN);
-        let dot = |q: Pt| {
-            let s = app.to_screen(view, q);
-            p.circle(s, 3.5, pal.canvas, line);
-        };
         let end = app.measured.get(1).copied().or(point);
-        if let Some(q) = point.filter(|_| app.measured.len() != 2) {
-            dot(q);
+        // The same place in every pane, the numbers only where the pointer is.
+        for v in views {
+            let p = ui.painter().with_clip_rect(*v);
+            let dot = |q: Pt| p.circle(app.to_screen(*v, q), 3.5, pal.canvas, line);
+            if let Some(q) = point.filter(|_| app.measured.len() != 2) {
+                dot(q);
+            }
+            if let (Some(a), Some(b)) = (app.measured.first().copied(), end) {
+                p.line_segment([app.to_screen(*v, a), app.to_screen(*v, b)], line);
+                dot(a);
+                dot(b);
+            }
         }
         if let (Some(a), Some(b)) = (app.measured.first().copied(), end) {
-            p.line_segment([app.to_screen(view, a), app.to_screen(view, b)], line);
-            dot(a);
-            dot(b);
             let (dx, dy) = ((b.x as f64 - a.x as f64) / NM_PER_MM, (b.y as f64 - a.y as f64) / NM_PER_MM);
             let text = format!(
                 "{}\nΔx {}   Δy {}",
@@ -616,28 +774,42 @@ fn tools(app: &mut App, ui: &Ui, resp: &egui::Response, view: Rect, pal: &Palett
     }
 }
 
-fn snap(app: &App, _: Rect, q: Pt, reach: f64) -> Option<Pt> {
+/// Where to measure from near `q`, on what can be seen there.
+fn snap(app: &App, view: Rect, q: Pt, reach: f64) -> Option<Pt> {
     if app.tab == Tab::View {
         let d = app.doc()?;
-        let shown = d.layers().into_iter().filter(|i| d.drawn(app.pane, *i));
-        return doc::snap(shown.map(|i| &d.pkg.layers[i]), q, reach);
+        let shown = d.layers().into_iter().filter(|i| app.drawn(d, app.pane, *i));
+        return doc::snap(shown.map(|i| &d.pkg.layers[i]), q, reach).map(|c| c.at);
     }
     let l = app.compared.as_ref()?.c.layers.get(app.pair)?;
-    let d = app.docs[0].as_ref()?;
-    doc::snap(l.old.iter().map(|i| &d.pkg.layers[*i]), q, reach)
+    let line = app.canvas.left() + app.swipe * app.canvas.width();
+    let seen = |which: usize| match app.mode {
+        Mode::Swipe => (app.to_screen(view, q).x < line) == (which == 0),
+        Mode::SideBySide => (view.left() > app.canvas.left() + 1.0) == (which == 1),
+        Mode::Differences | Mode::Blink => true,
+    };
+    let from = |which: usize| {
+        let d = app.docs[which].as_ref().filter(|_| seen(which))?;
+        let (t, layer) = if which == 0 { (Transform::IDENTITY, l.old) } else { (app.placement(), l.new) };
+        let holes = d.layers().into_iter().filter(|i| app.holes && d.pkg.layers[*i].role.is_drill());
+        let c = doc::snap(layer.into_iter().chain(holes).map(|i| &d.pkg.layers[i]), t.undo(q), reach)?;
+        Some((c.rank, t.apply(c.at)))
+    };
+    let best = [0, 1].into_iter().filter_map(from);
+    best.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)).map(|c| c.1)
 }
 
 /// Topmost visible object at a point, as layer and object index.
 pub fn object_under(app: &App, d: &Doc, q: Pt) -> Option<(usize, usize)> {
-    let mut v: Vec<usize> = d.layers().into_iter().filter(|i| d.drawn(app.pane, *i)).collect();
+    let mut v: Vec<usize> = d.layers().into_iter().filter(|i| app.drawn(d, app.pane, *i)).collect();
     if app.camera.flip {
         v.reverse();
     }
     let front = |i: &usize| {
         let r = &d.pkg.layers[*i].role;
-        (app.pane.is_some() || d.active != Some(*i), !r.is_drill(), *r == Role::Outline)
+        (app.pane.is_some() || app.finished || d.active != Some(*i), !r.is_drill(), *r == Role::Outline)
     };
-    if let Some(c) = d.copper.get().filter(|_| app.xray) {
+    if let Some(c) = d.copper.get().filter(|_| app.xray && !app.finished) {
         // Looking through everything, a zone must not get in the way of a track or pad.
         let mut best: Option<(usize, usize, usize)> = None;
         for i in v {

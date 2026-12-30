@@ -186,8 +186,13 @@ fn parent(path: &str) -> String {
 }
 
 fn is_junk(name: &str) -> bool {
+    // `._name` holds what macOS knows about a file on disks that cannot store it otherwise.
     name.split('/')
-        .any(|q| matches!(q, "__MACOSX" | ".DS_Store" | "Thumbs.db" | ".git" | ".svn"))
+        .any(|q| matches!(q, "__MACOSX" | ".DS_Store" | "Thumbs.db" | ".git" | ".svn") || q.starts_with("._"))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn is_office(path: &str) -> bool {
@@ -203,6 +208,7 @@ fn kind_of(path: &str) -> &'static str {
         "gbrjob" => "Gerber job file",
         "ipc" | "d356" | "356" => "Netlist (IPC-D-356)",
         "pdf" => "PDF",
+        "drl" | "xln" | "exc" | "drd" => "Drill file without tools",
         "tgz" => "ODB++ or other archive (not opened)",
         "zip" | "rar" | "7z" | "gz" => "Archive (not opened)",
         "csv" | "xls" | "xlsx" | "txt" => "Text or table",
@@ -220,8 +226,9 @@ enum Parsed {
 }
 
 fn parse(e: &Entry, job: &HashMap<(String, String), String>) -> Parsed {
-    let text = String::from_utf8_lossy(&e.data);
-    let name = e.path.rsplit('/').next().unwrap_or(&e.path).to_string();
+    // A byte order mark would make the first command unreadable.
+    let text = String::from_utf8_lossy(e.data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&e.data));
+    let name = file_name(&e.path).to_string();
     let format = if detect::looks_like_gerber(&text) {
         Format::Gerber
     } else if detect::looks_like_excellon(&text) {
@@ -296,17 +303,14 @@ pub fn load(paths: &[PathBuf], progress: &Progress) -> Package {
         let name = path.file_name().unwrap_or(path.as_os_str());
         c.disk(path, name.to_string_lossy().into_owned());
     }
-    let title = match paths {
-        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        many => format!("{} files", many.len()),
-    };
+    let title = title(paths);
 
     // The same file is often present loose and inside a zip: keep the first.
     let mut seen: HashMap<Vec<u8>, String> = HashMap::new();
     let mut entries = Vec::new();
     let mut copies: BTreeMap<String, usize> = BTreeMap::new();
     for mut e in c.entries {
-        let key = (e.path.rsplit('/').next().unwrap_or("").as_bytes()).to_vec();
+        let key = file_name(&e.path).as_bytes().to_vec();
         let mut id = key;
         id.push(0);
         id.extend_from_slice(&e.data);
@@ -334,12 +338,12 @@ pub fn load(paths: &[PathBuf], progress: &Progress) -> Package {
         };
         for f in j["FilesAttributes"].as_array().into_iter().flatten() {
             if let (Some(q), Some(f)) = (f["Path"].as_str(), f["FileFunction"].as_str()) {
-                job.insert((e.set.clone(), q.to_string()), f.to_string());
+                job.insert((e.set.clone(), file_name(q).to_string()), f.to_string());
             }
         }
     }
     for (set, file) in job.keys() {
-        if !entries.iter().any(|e| e.set == *set && e.path.ends_with(&format!("/{file}"))) {
+        if !entries.iter().any(|e| e.set == *set && file_name(&e.path) == file_name(file)) {
             let t = format!("{file} is listed in the job file but is not in the package");
             c.notes.push((set.clone(), Note::warn(t)));
         }
@@ -370,6 +374,15 @@ pub fn load(paths: &[PathBuf], progress: &Progress) -> Package {
                 let t = format!("{path} could not be read at all and is not shown");
                 out.notes.push((set, Note::warn(t)));
             }
+        }
+    }
+    // Before the drill formats are judged, because that takes the board.
+    let sets: Vec<(String, Role)> =
+        out.layers.iter().chain(open.iter().map(|o| &*o.0)).map(|l| (l.set.clone(), l.role.clone())).collect();
+    let homes = homes(&sets);
+    for l in out.layers.iter_mut().chain(open.iter_mut().map(|o| &mut *o.0)) {
+        if let Some(h) = homes.get(&l.set) {
+            l.set.clone_from(h);
         }
     }
     for (mut l, text, scales) in open {
@@ -415,6 +428,52 @@ pub fn load(paths: &[PathBuf], progress: &Progress) -> Package {
     out
 }
 
+/// Name for the window: the folder or file, with the folder around it when that says more.
+fn title(paths: &[PathBuf]) -> String {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let first = paths.first().map(|p| name(p)).unwrap_or_default();
+    match paths {
+        [one] => {
+            // Nearly every project has its files in a folder with a name like this.
+            const COMMON: [&str; 16] = [
+                "fab", "fabrication", "gerber", "gerbers", "gerber files", "output", "outputs", "out",
+                "plot", "plots", "production", "manufacturing", "cam", "export", "jlcpcb", "release",
+            ];
+            match one.parent().map(name).filter(|p| !p.is_empty()) {
+                Some(p) if COMMON.contains(&first.to_lowercase().as_str()) => format!("{p} / {first}"),
+                _ => first,
+            }
+        }
+        [_, rest @ ..] => {
+            let more = rest.len();
+            format!("{first} and {more} more file{}", if more == 1 { "" } else { "s" })
+        }
+        [] => first,
+    }
+}
+
+/// Finds sets that belong to a board next to them, like a folder `NC Drill` beside `Gerber`.
+/// Only when it is plain which board is meant, and only files that this board lacks.
+fn homes(layers: &[(String, Role)]) -> HashMap<String, String> {
+    let mut sets: BTreeMap<&str, Vec<&Role>> = BTreeMap::new();
+    for (s, r) in layers {
+        sets.entry(s).or_default().push(r);
+    }
+    let copper = |v: &[&Role]| v.iter().any(|r| r.is_copper());
+    let mut out = HashMap::new();
+    for (s, roles) in sets.iter().filter(|e| !copper(e.1)) {
+        let near = |b: &str| parent(b) == parent(s) || parent(s) == b || parent(b) == **s;
+        let mut boards = sets.iter().filter(|e| copper(e.1) && near(e.0));
+        let (Some((board, have)), None) = (boards.next(), boards.next()) else { continue };
+        let known = |r: &Role| !matches!(r, Role::Drawing | Role::Unknown);
+        let same = |a: &Role, b: &Role| a.is_drill() && b.is_drill() || a.order() == b.order();
+        if !roles.iter().any(|r| known(r) && have.iter().any(|h| same(r, h))) {
+            out.insert(s.to_string(), board.to_string());
+        }
+    }
+    out
+}
+
 /// How much of the beginning two paths share.
 fn kinship(a: &str, b: &str) -> usize {
     a.chars()
@@ -432,6 +491,16 @@ impl Package {
             v.push(String::new());
         }
         v
+    }
+
+    /// The set to show first: the most complete board, not a lone file that sorts before it.
+    pub fn main_set(&self) -> Option<String> {
+        let score = |s: &str| {
+            let v = || self.layers.iter().filter(|l| l.set == s);
+            (v().filter(|l| l.role.is_copper()).count(), v().count())
+        };
+        // The first of equally good ones.
+        self.sets().into_iter().rev().max_by_key(|s| score(s))
     }
 
     /// Parts list or placement file of a set. A folder can hold several boards, each with its
@@ -493,5 +562,71 @@ impl Package {
             }
             self.notes.extend(found.into_iter().map(|n| (set.clone(), n)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.5*%\nD10*\n";
+    const DRILL: &str = "M48\nMETRIC\nT1C1.0\n%\nG90\nT1\nX5.0Y5.0\nM30\n";
+
+    fn gerber(function: &str) -> String {
+        format!("%TF.FileFunction,{function}*%\n{HEAD}X1000000Y1000000D03*\nX9000000Y9000000D03*\nM02*\n")
+    }
+
+    /// Writes the files, opens `paths` inside the folder and takes everything away again.
+    fn open(name: &str, files: &[(&str, &str)], paths: &[&str]) -> Package {
+        let dir = std::env::temp_dir().join(format!("fab-package-{name}-{}", std::process::id()));
+        for (f, text) in files {
+            let f = dir.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        let v: Vec<PathBuf> = paths.iter().map(|p| dir.join(p)).collect();
+        let k = load(&v, &Progress::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        k
+    }
+
+    #[test]
+    fn drills_in_a_folder_of_their_own() {
+        let top = gerber("Copper,L1,Top");
+        let k = open("split", &[("p/Gerber/a.gbr", &top), ("p/NC Drill/a.drl", DRILL)], &["p"]);
+        assert_eq!(k.sets(), ["p/Gerber"]);
+        assert_eq!(k.layers.len(), 2);
+        // Two boards: nobody knows whose drills these are.
+        let k = open("two", &[("p/a/a.gbr", &top), ("p/b/b.gbr", &top.replace("0.5", "0.6")), ("p/c/a.drl", DRILL)], &["p"]);
+        assert_eq!(k.sets().len(), 3);
+        // This board has drills already.
+        let k = open("own", &[("p/a/a.gbr", &top), ("p/a/a.drl", DRILL), ("p/c/b.drl", &DRILL.replace("5.0", "6.0"))], &["p"]);
+        assert_eq!(k.sets().len(), 2);
+        assert_eq!(k.main_set().as_deref(), Some("p/a"));
+    }
+
+    #[test]
+    fn loose_files_with_a_job_file() {
+        let job = r#"{"FilesAttributes":[{"Path":"a.gbr","FileFunction":"Copper,L1,Top"},{"Path":"gone.gbr","FileFunction":"Copper,L2,Bot"}]}"#;
+        let k = open("job", &[("a.gbr", &gerber("Copper,L1,Top")), ("b.gbrjob", job)], &["a.gbr", "b.gbrjob"]);
+        let v: Vec<&str> = k.notes.iter().map(|n| n.1.text.as_str()).filter(|t| t.contains("job file")).collect();
+        assert_eq!(v, ["gone.gbr is listed in the job file but is not in the package"]);
+    }
+
+    #[test]
+    fn byte_order_mark_and_finder_files() {
+        let marked = format!("\u{feff}{HEAD}X1000000Y1000000D03*\nM02*\n");
+        let k = open("mark", &[("p/a.gtl", &marked), ("p/._a.gtl", "\0\u{5}\u{16}\u{7}")], &["p"]);
+        assert_eq!((k.layers.len(), k.others.len()), (1, 0));
+        assert!(k.layers[0].art.notes.is_empty(), "{:?}", k.layers[0].art.notes);
+        assert_eq!(k.layers[0].art.objects.len(), 1);
+    }
+
+    #[test]
+    fn titles() {
+        let t = |v: &[&str]| title(&v.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(t(&["/x/Radio/gerbers"]), "Radio / gerbers");
+        assert_eq!(t(&["/x/Radio.zip"]), "Radio.zip");
+        assert_eq!(t(&["/x/a.gbr", "/x/b.gbr"]), "a.gbr and 1 more file");
     }
 }

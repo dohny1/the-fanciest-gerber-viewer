@@ -1,6 +1,6 @@
 //! Side panels, status bar and messages.
 
-use crate::app::{Action, App, Tab};
+use crate::app::{Action, App, MAC, Tab};
 use crate::doc::{self, Doc};
 use crate::gpu::Camera;
 use eframe::egui::{
@@ -22,7 +22,7 @@ pub fn level_color(l: Level) -> Color32 {
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(text).strong().size(13.0));
+    ui.label(RichText::new(text).strong().font(theme::strong(13.0)));
 }
 
 fn side<'a>(ui: &Ui, left: bool, id: &'static str, size: f32) -> egui::Panel {
@@ -79,7 +79,7 @@ fn row(
 }
 
 /// One line of text, cut off with an ellipsis.
-fn elided(ui: &Ui, s: &str, size: f32, c: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub fn elided(ui: &Ui, s: &str, size: f32, c: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(s.to_string(), FontId::proportional(size), c);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
     ui.painter().layout_job(job)
@@ -113,7 +113,9 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         let dark = app.prefs.dark;
         let multi = app.multi;
         let ctrl = ui.input(|i| i.modifiers.command);
-        let (mut changed, mut leave) = (false, false);
+        let (mut changed, mut leave, mut touched) = (false, false, false);
+        let finished = app.finished;
+        let mut look = (app.camera.flip, app.prefs.mask, app.prefs.tin);
         let (mut common, mut own) = (app.prefs.transparency, app.transparency_own);
         let xray = app.xray;
         let mut classes = app.prefs.xray;
@@ -124,7 +126,9 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             }
             egui::Panel::bottom("transparency")
                 .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
-                .show(ui, |ui| if xray {
+                .show(ui, |ui| if finished {
+                    finish(ui, &pal, &mut look);
+                } else if xray {
                     xray_sliders(ui, &mut classes);
                 } else {
                     transparency(ui, &pal, d, &mut common, &mut own);
@@ -151,7 +155,8 @@ pub fn view(app: &mut App, ui: &mut Ui) {
                         (false, true) => (true, "Hide this layer"),
                         (false, false) => (false, "Keep this layer shown"),
                     };
-                    let (toggled, r) = row(ui, &pal, doc::color(&l.role, dark), &name, mark, Some(eye), on);
+                    let (toggled, r) = row(ui, &pal, doc::color(&l.role, dark), &name, mark, Some(eye), on && !finished);
+                    touched |= toggled || r.clicked();
                     if toggled && in_pane {
                         d.toggle_pane(i);
                         changed = true;
@@ -184,6 +189,8 @@ pub fn view(app: &mut App, ui: &mut Ui) {
                     }
                     let help = if multi {
                         "Click to open or close its pane, double-click to show it alone"
+                    } else if MAC {
+                        "Click to show it while selected, double-click to show it alone. The eye keeps it shown.\n⌘-click to select several for the multiview (V)"
                     } else {
                         "Click to show it while selected, double-click to show it alone. The eye keeps it shown.\nCtrl+click to select several for the multiview (V)"
                     };
@@ -194,6 +201,10 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         app.prefs.transparency = common;
         app.transparency_own = own;
         app.prefs.xray = classes;
+        (app.camera.flip, app.prefs.mask, app.prefs.tin) = look;
+        if touched {
+            app.leave_finished();
+        }
         if leave {
             // Keep the layer that is now shown alone selected.
             let active = app.doc().and_then(|d| d.active);
@@ -220,15 +231,63 @@ pub fn view(app: &mut App, ui: &mut Ui) {
     }
     side(ui, false, "details", 290.0).show(ui, |ui| {
         if app.enabled(Action::Xray) {
+            // In a low window the details keep some room.
+            let most = (ui.available_height() - 130.0).clamp(90.0, 600.0);
             egui::Panel::bottom("nets")
                 .default_size(260.0)
-                .size_range(90.0..=600.0)
+                .size_range(90.0..=most)
                 .resizable(true)
                 .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)))
                 .show(ui, |ui| nets(app, ui, &pal));
         }
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| details(app, ui, &pal));
     });
+}
+
+/// Side and colours of the finished board.
+fn finish(ui: &mut Ui, pal: &Palette, (flip, mask, tin): &mut (bool, usize, bool)) {
+    ui.label(RichText::new("Finished board").size(12.5));
+    *flip = choice(ui, pal, ["Top side", "Bottom side"], *flip as usize) == 1;
+    *tin = choice(ui, pal, ["Gold", "Tin"], *tin as usize) == 1;
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        for (i, m) in crate::look::MASKS.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            let name = format!("{} solder mask", m.name);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == *mask, &name));
+            let p = ui.painter();
+            p.circle(r.center(), 7.5, m.base.lerp_to_gamma(m.raised, 0.5), Stroke::new(1.0, pal.muted.gamma_multiply(0.6)));
+            if i == *mask || resp.has_focus() {
+                p.circle_stroke(r.center(), 10.0, Stroke::new(1.5, theme::ACCENT));
+            }
+            if resp.on_hover_text(name).clicked() {
+                *mask = i;
+            }
+        }
+    });
+}
+
+/// Two words of which one is chosen.
+fn choice(ui: &mut Ui, pal: &Palette, names: [&str; 2], mut at: usize) -> usize {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (i, text) in names.into_iter().enumerate() {
+            let on = at == i;
+            let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.5), pal.muted);
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, 21.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, text));
+            let c = if on || resp.hovered() || resp.has_focus() { ui.visuals().strong_text_color() } else { pal.muted };
+            ui.painter().galley_with_override_text_color(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c);
+            if on {
+                ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, theme::ACCENT));
+            }
+            if resp.clicked() {
+                at = i;
+            }
+        }
+    });
+    at
 }
 
 fn xray_sliders(ui: &mut Ui, v: &mut [f32; 3]) {
@@ -248,10 +307,12 @@ fn xray_sliders(ui: &mut Ui, v: &mut [f32; 3]) {
 
 /// List of all nets below the details.
 fn nets(app: &mut App, ui: &mut Ui, pal: &Palette) {
+    // Hold the height, or it stays as low as it was while there was no list yet.
+    ui.set_min_height(ui.available_height());
     let Some(d) = app.docs[app.which].as_ref() else { return };
     let mut filter = app.net_filter.clone();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Nets").strong().size(13.0));
+        ui.label(RichText::new("Nets").strong().font(theme::strong(13.0)));
         ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").desired_width(f32::INFINITY));
     });
     let Some(c) = d.copper.get() else {
@@ -313,23 +374,7 @@ fn nets(app: &mut App, ui: &mut Ui, pal: &Palette) {
 /// Slider for all layers or for the selected one.
 fn transparency(ui: &mut Ui, pal: &Palette, d: &mut Doc, common: &mut f32, own: &mut bool) {
     ui.label(RichText::new("Transparency").size(12.5));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        for (text, v) in [("All layers", false), ("Selected layer", true)] {
-            let on = *own == v;
-            let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.5), pal.muted);
-            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, 21.0), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, text));
-            let c = if on || resp.hovered() || resp.has_focus() { ui.visuals().strong_text_color() } else { pal.muted };
-            ui.painter().galley_with_override_text_color(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c);
-            if on {
-                ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, theme::ACCENT));
-            }
-            if resp.clicked() {
-                *own = v;
-            }
-        }
-    });
+    *own = choice(ui, pal, ["All layers", "Selected layer"], *own as usize) == 1;
     if *own && d.active.is_none() {
         ui.horizontal(|ui| {
             // As high as the slider, so that nothing jumps.
@@ -358,8 +403,10 @@ fn transparency(ui: &mut Ui, pal: &Palette, d: &mut Doc, common: &mut f32, own: 
 fn pair(ui: &mut Ui, pal: &Palette, name: &str, value: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (r, _) = ui.allocate_exact_size(vec2(82.0, 17.0), Sense::hover());
-        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(12.5), pal.muted);
+        // Both start at the top, or the name sits lower than the value.
+        let g = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.5), pal.muted);
+        let (r, _) = ui.allocate_exact_size(vec2(82.0, g.size().y), Sense::hover());
+        ui.painter().galley(r.min, g, pal.muted);
         ui.add(egui::Label::new(RichText::new(value).size(12.5)).wrap());
     });
 }
@@ -376,7 +423,9 @@ fn describe(app: &App, l: &Layer, o: &Object) -> Vec<(&'static str, String)> {
     };
     v.push(("Object", what.into()));
     if let Some(p) = o.pin {
-        v.push(("Pin", l.art.pins[p as usize].clone()));
+        let name = &l.art.pins[p as usize];
+        // Print and paste know their part, but no pin of it.
+        v.push((if name.contains(" pin ") { "Pin" } else { "Part" }, name.clone()));
     }
     if let Some(n) = o.net {
         v.push(("Net", l.art.nets[n as usize].clone()));
@@ -538,6 +587,8 @@ pub fn compare(app: &mut App, ui: &mut Ui) {
         return;
     }
     side(ui, true, "pairs", 215.0).show(ui, |ui| {
+        // Hold the width while there is nothing in it yet.
+        ui.set_min_width(ui.available_width());
         let mut again = false;
         for (i, title) in ["Original set", "Changed set"].into_iter().enumerate() {
             let Some(d) = app.docs[i].as_mut() else { continue };
@@ -725,7 +776,7 @@ fn changes(app: &mut App, ui: &mut Ui, pal: &Palette) {
                 });
                 return;
             };
-            ui.add(egui::Label::new(RichText::new(&x.title).strong().size(14.0)).wrap());
+            ui.add(egui::Label::new(RichText::new(&x.title).strong().font(theme::strong(14.0))).wrap());
             if !x.detail.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&x.detail).size(12.5)).wrap());
             }
@@ -835,19 +886,23 @@ pub fn status(app: &mut App, ui: &mut Ui) {
                 let pos = app.hover.map_or("–".into(), |q| {
                     format!("{}, {}", app.length(q.x as f64 / NM_PER_MM), app.length(q.y as f64 / NM_PER_MM))
                 });
-                ui.add_sized([170.0, 16.0], egui::Label::new(t(pos)).truncate());
+                ui.allocate_ui_with_layout(vec2(170.0, 16.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(170.0);
+                    ui.add(egui::Label::new(t(pos)).truncate());
+                });
                 ui.separator();
                 let under = app.hover.filter(|_| app.tab == Tab::View).and_then(|q| {
                     let d = app.doc()?;
                     let (l, o) = crate::canvas::object_under(app, d, q)?;
                     let l = &d.pkg.layers[l];
                     let v = describe(app, l, &l.art.objects[o]);
-                    let want = ["Layer", "Pin", "Net", "Tool"];
+                    let want = ["Layer", "Pin", "Part", "Net", "Tool"];
                     let v: Vec<String> = v.into_iter().filter(|e| want.contains(&e.0)).map(|e| e.1).collect();
                     Some(v.join("  ·  "))
                 });
                 let left = under.unwrap_or_else(|| {
-                    if app.measuring { "Click two points to measure. Hold Alt to place freely".into() } else { String::new() }
+                    let free = if MAC { "⌥" } else { "Alt" };
+                    if app.measuring { format!("Click two points to measure. Hold {free} to place freely") } else { String::new() }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let name = if app.prefs.mils { "mil" } else { "mm" };
@@ -877,18 +932,37 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     }
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux as system;
+#[cfg(target_os = "macos")]
+use crate::mac as system;
+
 /// Error or confirmation that waits for the user.
 pub fn message(app: &mut App, ctx: &egui::Context) {
     let Some((text, bad)) = app.message.clone() else { return };
     let r = egui::Modal::new(egui::Id::unique("message")).show(ctx, |ui| {
         ui.set_width(400.0);
-        ui.label(RichText::new(if bad { "That did not work" } else { "Done" }).strong().size(16.0));
+        ui.label(RichText::new(if bad { "That did not work" } else { "Done" }).strong().font(theme::strong(16.0)));
         ui.add_space(4.0);
         ui.add(egui::Label::new(text).wrap());
         ui.add_space(8.0);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(f) = app.saved.as_ref().filter(|_| !bad) {
+            return ui.columns(3, |c| {
+                let button = |ui: &mut Ui, name: &str| ui.vertical_centered_justified(|ui| ui.button(name).clicked()).inner;
+                let (show, find) = (button(&mut c[0], "Open"), button(&mut c[1], if MAC { "Show in Finder" } else { "Show folder" }));
+                if show {
+                    system::show(f);
+                } else if find {
+                    system::reveal(f);
+                }
+                button(&mut c[2], "OK") || show || find
+            });
+        }
         ui.vertical_centered_justified(|ui| ui.button("OK").clicked()).inner
     });
     if r.inner || r.should_close() {
         app.message = None;
+        app.saved = None;
     }
 }

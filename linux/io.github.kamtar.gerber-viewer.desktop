@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gerber Viewer
+GenericName=PCB Viewer
+Comment=View PCB manufacturing files and compare two packages
+Exec=gerber-viewer %F
+Icon=io.github.kamtar.gerber-viewer
+StartupWMClass=io.github.kamtar.gerber-viewer
+Terminal=false
+Categories=Science;Engineering;Electronics;
+Keywords=gerber;excellon;drill;pcb;bom;
+MimeType=application/vnd.gerber;application/x-excellon;application/x-gerber-job;

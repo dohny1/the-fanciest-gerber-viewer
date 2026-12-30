@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Gerber Viewer</string>
+	<key>CFBundleDisplayName</key>
+	<string>Gerber Viewer</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.kamtar.gerber-viewer</string>
+	<key>CFBundleExecutable</key>
+	<string>gerber-viewer</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>VERSION</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT License</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Gerber or drill file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Default</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.github.kamtar.gerber</string>
+				<string>io.github.kamtar.excellon</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Manufacturing package</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<!-- Offered in Open With, but not in place of the usual program. -->
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.zip-archive</string>
+				<string>public.folder</string>
+				<string>public.comma-separated-values-text</string>
+				<string>org.openxmlformats.spreadsheetml.sheet</string>
+				<string>com.microsoft.excel.xls</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.kamtar.gerber</string>
+			<key>UTTypeDescription</key>
+			<string>Gerber file</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>gbr</string>
+					<string>ger</string>
+					<string>gtl</string>
+					<string>gbl</string>
+					<string>gts</string>
+					<string>gbs</string>
+					<string>gto</string>
+					<string>gbo</string>
+					<string>gtp</string>
+					<string>gbp</string>
+					<string>gko</string>
+					<string>gm1</string>
+					<string>g1</string>
+					<string>g2</string>
+					<string>g3</string>
+					<string>g4</string>
+					<string>g2l</string>
+					<string>g3l</string>
+					<string>gbrjob</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.kamtar.excellon</string>
+			<key>UTTypeDescription</key>
+			<string>Drill file</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>drl</string>
+					<string>xln</string>
+					<string>exc</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
