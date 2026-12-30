@@ -286,7 +286,13 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
         _ => {}
     }
     // The layer comes last: `front_panel-B_Cu` is the bottom of a board called front panel.
-    for t in tokens.iter().rev() {
+    // A lone `f` or `b` is weaker than a word: as the last token it only counts when nothing else
+    // names a layer, and after `rev` it is a revision, as in `board_top_rev_b`.
+    let letter = |i: usize| matches!(tokens[i], "f" | "b");
+    let revision = |i: usize| i > 0 && matches!(tokens[i - 1], "rev" | "revision" | "ver" | "version");
+    let last = tokens.len().checked_sub(1).filter(|i| letter(*i));
+    let order = (0..tokens.len()).rev().filter(|i| Some(*i) != last).chain(last);
+    for t in order.filter(|i| !(letter(*i) && revision(*i))).map(|i| tokens[i]) {
         if let Some(r) = inner_from_word(t) {
             return r;
         }
@@ -330,6 +336,12 @@ mod tests {
             ("x-F_Mask.gbr", Role::Mask(Top)),
             ("front_panel-B_Cu.gbr", Role::Copper(Bottom)),
             ("front_panel-In1_Cu.gbr", Role::Inner(2)),
+            ("board_top_rev_b.gbr", Role::Copper(Top)),
+            ("board_top_b.gbr", Role::Copper(Top)),
+            ("board_top_rev_b_copper.gbr", Role::Copper(Top)),
+            ("board_rev_b-B_Mask.gbr", Role::Mask(Bottom)),
+            ("board_in1_rev_b.gbr", Role::Inner(2)),
+            ("board_b.gbr", Role::Copper(Bottom)),
             ("x-F_Adhesive.gbr", Role::Unknown),
             ("x-F_CrtYd.gbr", Role::Drawing),
             ("TopMask.gbr", Role::Mask(Top)),

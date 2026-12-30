@@ -276,8 +276,12 @@ pub fn drop_hint(app: &App, ctx: &egui::Context) {
     if ctx.input(|i| i.raw.hovered_files.is_empty()) {
         return;
     }
+    // Two archives take both places, whatever is open.
+    let two = crate::app::packages(files.clone()).len() == 2;
     let text = match app.target(&files) {
         (_, true) => "Add to the open package",
+        _ if two && app.docs.iter().any(Option::is_some) => "Open these two instead and compare them",
+        _ if two => "Compare these two packages",
         (0, _) if app.docs[0].is_some() => "Open instead of the original package",
         (0, _) => "Open the package",
         _ if app.docs[1].is_some() => "Open instead of the changed package",

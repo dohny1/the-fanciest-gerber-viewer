@@ -1270,7 +1270,7 @@ impl App {
 }
 
 /// Two archives are two packages to compare; anything else together is one.
-fn packages(files: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
+pub fn packages(files: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
     let zip = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
     if files.len() == 2 && files.iter().all(zip) { files.into_iter().map(|f| vec![f]).collect() } else { vec![files] }
 }
