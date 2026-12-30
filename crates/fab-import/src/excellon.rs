@@ -235,6 +235,18 @@ impl Reader {
 
     fn body(&mut self, l: &str) {
         let w = words(l);
+        // These carry coordinates that are no holes.
+        let is = |c: char, codes: &[&str]| w.iter().any(|(k, v)| *k == c && codes.contains(v));
+        let travel = || w.iter().filter(|(c, _)| matches!(c, 'X' | 'Y')).any(|(_, v)| v.bytes().any(|b| matches!(b, b'1'..=b'9')));
+        if is('G', &["92", "93"]) {
+            if travel() {
+                self.problem("The file moves its zero point (G93), which is not applied, so holes may be out of place".into());
+            }
+            return;
+        }
+        if is('M', &["02", "2"]) && travel() {
+            return self.problem("The file repeats a pattern of holes (M02), which is not supported, so holes are missing".into());
+        }
         let mut target = self.pos;
         let mut slot_from = None;
         let (mut moved, mut arc) = (false, None);
@@ -398,6 +410,17 @@ mod tests {
         let a = first(t);
         assert_eq!(ends(&a), [[0.5, 0.5, 4.5, 1.5]]);
         assert_eq!(a.objects[0].kind, ObjectKind::Slot);
+    }
+
+    #[test]
+    fn coordinates_that_are_not_holes() {
+        let t = "M48\nMETRIC\nT1C1.0\n%\nG90\nT1\nG93X0Y0\nX5.0Y5.0\nM30\n";
+        let a = first(t);
+        assert_eq!((a.objects.len(), a.notes.len()), (1, 0));
+        let a = first(&t.replace("G93X0Y0", "G93X1.0Y0"));
+        assert_eq!((a.objects.len(), a.notes.len()), (1, 1));
+        let a = first(&t.replace("M30", "M01\nM02X10.0Y0\nM08\nM30"));
+        assert_eq!((a.objects.len(), a.notes.len()), (1, 1));
     }
 
     #[test]

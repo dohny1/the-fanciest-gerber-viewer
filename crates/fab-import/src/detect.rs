@@ -153,9 +153,16 @@ pub fn role_from_function(f: &str) -> Option<Role> {
         ("Vcut" | "Depthrout", _) => Role::Rout,
         (
             "Drillmap" | "FabricationDrawing" | "Vcutmap" | "AssemblyDrawing" | "ArrayDrawing"
-            | "OtherDrawing" | "Component",
+            | "OtherDrawing" | "Component" | "Other",
             _,
         ) => Role::Drawing,
+        // Real layers without a place in the list. Their names mention a side, which must not
+        // turn them into copper.
+        (
+            "Glue" | "Carbonmask" | "Goldmask" | "Heatsinkmask" | "Peelablemask" | "Silvermask"
+            | "Tinmask" | "Viafill" | "Viacover" | "Viatenting" | "Pads",
+            _,
+        ) => Role::Unknown,
         _ => return None,
     })
 }
@@ -176,6 +183,33 @@ fn span_from_name(stem: &str) -> Option<(u32, u32)> {
     let first = if a.ends_with("top") { 0 } else { a[start..].parse().ok()? };
     let last: u32 = b.trim_start_matches("in").parse().ok()?;
     (first < last && last < 63).then_some((first + 1, last + 1))
+}
+
+/// Side named by one word of a file name. Some programs write it together with the layer, as in
+/// `TopMask` or `Gerber_BottomSilkscreenLayer`.
+fn side_from_word(t: &str) -> Option<Side> {
+    match t {
+        "top" | "f" | "front" => return Some(Side::Top),
+        "bot" | "bottom" | "b" | "back" => return Some(Side::Bottom),
+        _ => {}
+    }
+    const LAYER: [&str; 14] = [
+        "copper", "mask", "soldermask", "resist", "solder", "paste", "solderpaste", "pastemask",
+        "stencil", "silk", "silkscreen", "overlay", "legend", "",
+    ];
+    let t = t.strip_suffix("layer").unwrap_or(t);
+    [("top", Side::Top), ("bottom", Side::Bottom), ("bot", Side::Bottom)].into_iter().find_map(|(w, s)| {
+        let rest = t.strip_prefix(w).or_else(|| t.strip_suffix(w))?;
+        LAYER.contains(&rest).then_some(s)
+    })
+}
+
+/// Inner layer named by one word: `in1` is the first inner layer, `L02` the second copper layer.
+fn inner_from_word(t: &str) -> Option<Role> {
+    if let Some(n) = number_after(t, &["innerlayer", "inner", "in"]).filter(|n| (1..63).contains(n)) {
+        return Some(Role::Inner(n + 1));
+    }
+    number_after(t, &["layer", "l"]).filter(|n| (2..64).contains(n)).map(Role::Inner)
 }
 
 /// Role from the file name alone. `excellon` files are always drills.
@@ -218,6 +252,10 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
     if let Some(n) = number_after(ext, &["in", "ly"]) {
         return Role::Inner(n);
     }
+    // OSH Park counts all copper layers: `.g2l` is the second one.
+    if let Some(n) = ext.strip_suffix('l').and_then(|e| number_after(e, &["g"])).filter(|n| (2..=62).contains(n)) {
+        return Role::Inner(n);
+    }
 
     // Names. Czech/Slovak words are here because local manufacturers use them.
     if part(&["drl_map", "drillmap", "drill_map", "drill_drawing"]) {
@@ -229,8 +267,11 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
     if part(&["freza", "mustky", "vcut", "v-cut", "milling"]) || has(&["rout", "route", "mill"]) {
         return Role::Rout;
     }
-    if has(&["fab", "asy", "assy", "assembly", "courtyard"]) {
+    if has(&["fab", "asy", "assy", "assembly", "courtyard", "crtyd"]) {
         return Role::Drawing;
+    }
+    if part(&["adhes", "glue"]) {
+        return Role::Unknown;
     }
     if part(&["outline", "border", "edge_cuts", "edge.cuts", "profile"]) {
         return Role::Outline;
@@ -244,33 +285,24 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
         "ssb" => return Role::Silk(Bottom),
         _ => {}
     }
-    let side = if has(&["top", "f", "front"]) {
-        Some(Top)
-    } else if has(&["bot", "bottom", "b", "back"]) {
-        Some(Bottom)
-    } else {
-        None
-    };
-    if let Some(s) = side {
-        if part(&["mask", "resist"]) {
-            return Role::Mask(s);
+    // The layer comes last: `front_panel-B_Cu` is the bottom of a board called front panel.
+    for t in tokens.iter().rev() {
+        if let Some(r) = inner_from_word(t) {
+            return r;
         }
+        let Some(s) = side_from_word(t) else { continue };
+        // Before the mask, because of the paste mask.
         if part(&["paste", "stencil", "cream"]) {
             return Role::Paste(s);
+        }
+        // Altium calls the mask "Top Solder".
+        if part(&["mask", "resist", "solder"]) {
+            return Role::Mask(s);
         }
         if part(&["silk", "legend", "overlay"]) {
             return Role::Silk(s);
         }
         return Role::Copper(s);
-    }
-    for t in &tokens {
-        // `in1` is the first inner layer, `L02` is the second copper layer.
-        if let Some(n) = number_after(t, &["inner", "in"]).filter(|n| *n < 63) {
-            return Role::Inner(n + 1);
-        }
-        if let Some(n) = number_after(t, &["layer", "l"]).filter(|n| (2..64).contains(n)) {
-            return Role::Inner(n);
-        }
     }
     Role::Unknown
 }
@@ -296,6 +328,17 @@ mod tests {
             ("Border.gbr", Role::Outline),
             ("Radio_WB002_bottom_layer.grb", Role::Copper(Bottom)),
             ("x-F_Mask.gbr", Role::Mask(Top)),
+            ("front_panel-B_Cu.gbr", Role::Copper(Bottom)),
+            ("front_panel-In1_Cu.gbr", Role::Inner(2)),
+            ("x-F_Adhesive.gbr", Role::Unknown),
+            ("x-F_CrtYd.gbr", Role::Drawing),
+            ("TopMask.gbr", Role::Mask(Top)),
+            ("Top Solder.gbr", Role::Mask(Top)),
+            ("Gerber_BottomPasteMaskLayer.gbr", Role::Paste(Bottom)),
+            ("SilkTop.gbr", Role::Silk(Top)),
+            ("Gerber_InnerLayer2.gbr", Role::Inner(3)),
+            ("Laptop.gbr", Role::Unknown),
+            ("x.G2L", Role::Inner(2)),
         ] {
             assert_eq!(role_from_name(n, false), want, "{n}");
         }
@@ -320,6 +363,8 @@ mod tests {
     fn functions() {
         assert_eq!(role_from_function("Copper,L3,Inr"), Some(Role::Inner(3)));
         assert_eq!(role_from_function("SolderMask,Top"), Some(Role::Mask(Side::Top)));
+        assert_eq!(role_from_function("Glue,Top"), Some(Role::Unknown));
+        assert_eq!(role_from_function("Other,User"), Some(Role::Drawing));
         assert_eq!(
             role_from_function("Plated,1,4,PTH"),
             Some(Role::Drill { plated: Some(true), span: Some((1, 4)) })

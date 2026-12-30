@@ -108,11 +108,12 @@ fn draw(l: &Layer, px_per_nm: f64) -> Option<tiny_skia::Pixmap> {
 fn diff(old: &str, new: &str, report: Option<&str>) -> Result<(), String> {
     let (a, b) = (open(old), open(new));
     let first = |k: &Package, path: &str| {
-        let sets = k.sets();
-        if sets.len() > 1 {
-            println!("{path} holds {} sets, using {}", sets.len(), sets[0]);
+        let set = k.main_set().ok_or(format!("{path} has no layers"))?;
+        let n = k.sets().len();
+        if n > 1 {
+            println!("{path} holds {n} sets, using {set}");
         }
-        sets.into_iter().next().ok_or(format!("{path} has no layers"))
+        Ok::<String, String>(set)
     };
     let (sa, sb) = (first(&a, old)?, first(&b, new)?);
     let t = Instant::now();

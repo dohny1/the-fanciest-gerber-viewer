@@ -224,6 +224,8 @@ struct Interp {
     centre: BBox,
     net: Option<u32>,
     pin: Option<u32>,
+    /// Part that is drawn, for artwork that belongs to no pin such as its silkscreen.
+    component: Option<u32>,
     net_ids: HashMap<String, u32>,
     pin_ids: HashMap<String, u32>,
     /// Problems, counted so a repeated one is reported once.
@@ -265,6 +267,20 @@ pub fn read(text: &str) -> (Artwork, Option<String>) {
     (it.finish(), name)
 }
 
+/// KiCad writes `/` in a name as `{slash}`, and so on.
+fn plain(name: String) -> String {
+    const SIGNS: [(&str, &str); 10] = [
+        ("{slash}", "/"), ("{backslash}", "\\"), ("{quote}", "'"), ("{dblquote}", "\""), ("{lt}", "<"),
+        ("{gt}", ">"), ("{bar}", "|"), ("{colon}", ":"), ("{space}", " "), ("{dollar}", "$"),
+    ];
+    if !name.contains('{') {
+        return name;
+    }
+    // The brace itself comes last, or it would start a new sign.
+    let s = SIGNS.iter().fold(name, |s, (code, sign)| s.replace(code, sign));
+    s.replace("{brace}", "{")
+}
+
 fn intern(ids: &mut HashMap<String, u32>, names: &mut Vec<String>, s: String) -> u32 {
     *ids.entry(s.clone()).or_insert_with(|| {
         names.push(s);
@@ -292,6 +308,7 @@ impl Interp {
             centre: BBox::EMPTY,
             net: None,
             pin: None,
+            component: None,
             net_ids: HashMap::new(),
             pin_ids: HashMap::new(),
             problems: BTreeMap::new(),
@@ -354,7 +371,7 @@ impl Interp {
             }
         }
         let bbox = BBox::of(&contours);
-        let (dark, net, pin) = (self.dark, self.net, self.pin);
+        let (dark, net, pin) = (self.dark, self.net, self.pin.or(self.component));
         self.emit(Object { kind, dark, contours, bbox, tool, net, pin });
     }
 
@@ -520,7 +537,7 @@ impl Interp {
     fn object_attribute(&mut self, a: ObjectAttribute) {
         match a {
             ObjectAttribute::Net(Net::Connected(v)) => {
-                self.net = Some(intern(&mut self.net_ids, &mut self.art.nets, v.join(", ")));
+                self.net = Some(intern(&mut self.net_ids, &mut self.art.nets, plain(v.join(", "))));
             }
             ObjectAttribute::Net(Net::NotConnected) => {
                 self.net = Some(intern(&mut self.net_ids, &mut self.art.nets, "N/C".into()));
@@ -531,10 +548,11 @@ impl Interp {
                 if let Some(f) = q.function.filter(|f| !f.is_empty()) {
                     t += &format!(" ({f})");
                 }
-                self.pin = Some(intern(&mut self.pin_ids, &mut self.art.pins, t));
+                self.pin = Some(intern(&mut self.pin_ids, &mut self.art.pins, plain(t)));
             }
-            ObjectAttribute::Component(c) if self.pin.is_none() => {
-                self.pin = Some(intern(&mut self.pin_ids, &mut self.art.pins, c));
+            // A new part replaces the one before; files do not delete it in between.
+            ObjectAttribute::Component(c) => {
+                self.component = Some(intern(&mut self.pin_ids, &mut self.art.pins, plain(c)));
             }
             _ => {}
         }
@@ -543,13 +561,14 @@ impl Interp {
     fn delete_attribute(&mut self, d: AttributeDeletionCriterion) {
         match d {
             AttributeDeletionCriterion::AllApertureAndObjectAttributes => {
-                (self.net, self.pin) = (None, None)
+                (self.net, self.pin, self.component) = (None, None, None)
             }
             AttributeDeletionCriterion::SingleObjectAttribute(n)
             | AttributeDeletionCriterion::SingleApertureAttribute(n) => {
                 match n.trim_start_matches('.') {
                     "N" => self.net = None,
-                    "P" | "C" => self.pin = None,
+                    "P" => self.pin = None,
+                    "C" => self.component = None,
                     _ => {}
                 }
             }
@@ -877,6 +896,25 @@ mod tests {
         assert!(n.iter().any(|t| t.contains("D55")), "{n:?}");
         let (a, _) = read(&format!("{HEAD}D10*X0Y0D03*"));
         assert!(a.notes.iter().any(|n| n.text.contains("end marker")));
+    }
+
+    #[test]
+    fn names_are_written_plainly() {
+        assert_eq!(plain("~{OE}{slash}A{space}1".into()), "~{OE}/A 1");
+        assert_eq!(plain("{brace}slash}".into()), "{slash}");
+        assert_eq!(plain("GND".into()), "GND");
+    }
+
+    #[test]
+    fn each_part_keeps_its_own_silkscreen() {
+        let line = |y: u32| format!("X0Y{y}000000D02*X1000000Y{y}000000D01*");
+        let body = format!(
+            "D10*%TO.C,R1*%{}%TO.C,R2*%{}%TO.P,U1,3*%{}%TD.P*%{}%TD*%{}",
+            line(0), line(5), line(10), line(15), line(20)
+        );
+        let (a, _) = read(&format!("{HEAD}{body}M02*"));
+        let names: Vec<Option<&str>> = a.objects.iter().map(|o| o.pin.map(|i| a.pins[i as usize].as_str())).collect();
+        assert_eq!(names, [Some("R1"), Some("R2"), Some("U1 pin 3"), Some("R2"), None]);
     }
 
     #[test]
