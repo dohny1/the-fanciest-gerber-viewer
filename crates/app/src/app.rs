@@ -874,25 +874,16 @@ impl App {
             return;
         }
         match a {
-            Open => {
-                if let Some(f) = choose("Open a package") {
-                    self.load(0, f, ctx);
-                }
-            }
-            OpenChanged => {
-                if let Some(f) = choose("Open the changed package") {
-                    self.load(1, f, ctx);
-                }
-            }
+            Open => self.ask(ctx, || choose("Open a package"), |app, f, ctx| app.load(0, f, ctx)),
+            OpenChanged => self.ask(ctx, || choose("Open the changed package"), |app, f, ctx| app.load(1, f, ctx)),
             OpenFolder | OpenChangedFolder => {
-                if let Some(f) = rfd::FileDialog::new().set_title("Open a folder").pick_folder() {
-                    self.load((a == OpenChangedFolder) as usize, vec![f], ctx);
-                }
+                let to = (a == OpenChangedFolder) as usize;
+                let folder = || rfd::FileDialog::new().set_title("Open a folder").pick_folder();
+                self.ask(ctx, folder, move |app, f, ctx| app.load(to, vec![f], ctx));
             }
             AddFiles => {
-                if let Some(f) = choose("Add files") {
-                    self.add(self.which, f, ctx);
-                }
+                let to = self.which;
+                self.ask(ctx, || choose("Add files"), move |app, f, ctx| app.add(to, f, ctx));
             }
             Swap => {
                 self.set_multi(false);
@@ -1035,14 +1026,14 @@ impl App {
                 }
             }
             ExportReport => {
-                let file = rfd::FileDialog::new()
-                    .set_title("Save the report")
-                    .set_file_name("comparison.html")
-                    .add_filter("Web page", &["html"])
-                    .save_file();
-                if let Some(f) = file {
-                    self.export(&f);
-                }
+                let file = || {
+                    rfd::FileDialog::new()
+                        .set_title("Save the report")
+                        .set_file_name("comparison.html")
+                        .add_filter("Web page", &["html"])
+                        .save_file()
+                };
+                self.ask(ctx, file, |app, f, _| app.export(&f));
             }
             Units => self.prefs.mils = !self.prefs.mils,
             Theme => {
@@ -1074,6 +1065,24 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Show a dialog and use what was chosen in it. On macOS that happens in a later frame.
+    #[cfg(target_os = "macos")]
+    fn ask<T: Send + 'static>(
+        &mut self,
+        _: &egui::Context,
+        dialog: impl FnOnce() -> Option<T> + 'static,
+        then: impl FnOnce(&mut App, T, &egui::Context) + Send + 'static,
+    ) {
+        crate::mac::ask(dialog, then);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ask<T>(&mut self, ctx: &egui::Context, dialog: impl FnOnce() -> Option<T>, then: impl FnOnce(&mut App, T, &egui::Context)) {
+        if let Some(v) = dialog() {
+            then(self, v, ctx);
         }
     }
 
@@ -1121,6 +1130,7 @@ impl App {
                 }
                 Request::Recent(i) => self.open_recent(i, ctx),
                 Request::ForgetRecent => self.prefs.recent.clear(),
+                Request::Then(f) => f(self, ctx),
             }
         }
         mac::update(Action::ALL.into_iter().map(|a| (a, self.enabled(a), self.is_on(a))).collect());

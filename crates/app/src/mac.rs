@@ -4,7 +4,7 @@
 //! AppKit calls in here outside of a frame, so requests wait in a queue until [`take`] is called
 //! from the next one.
 
-use crate::app::Action;
+use crate::app::{Action, App};
 use eframe::egui::{self, Event, Key, Modifiers};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
@@ -18,12 +18,16 @@ use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSString, 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+type Answer = Box<dyn FnOnce(&mut App, &egui::Context) + Send>;
+
 pub enum Request {
     Run(Action),
     Open(Vec<PathBuf>),
     /// Entry of the recent list.
     Recent(usize),
     ForgetRecent,
+    /// Something was chosen in a panel.
+    Then(Answer),
 }
 
 static QUEUE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
@@ -40,8 +44,16 @@ fn push(r: Request) {
     }
 }
 
-/// What the menu and Finder asked for since the last call.
+/// An open or save panel is on screen.
+pub fn panel_open() -> bool {
+    MainThreadMarker::new().is_some_and(|m| NSApplication::sharedApplication(m).modalWindow().is_some())
+}
+
+/// What the menu, panels and Finder asked for since the last call. Waits while a panel is open.
 pub fn take() -> Vec<Request> {
+    if panel_open() {
+        return Vec::new();
+    }
     std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -135,6 +147,21 @@ define_class!(
             Bool::new(*enabled)
         }
 
+        #[unsafe(method(showPanel:))]
+        fn show_panel(&self, _: Option<&AnyObject>) {
+            if let Some(f) = PANEL.take() {
+                f();
+                // Requests may have waited for this.
+                CONTEXT.get().into_iter().for_each(egui::Context::request_repaint);
+            }
+        }
+
+        #[cfg(feature = "script")]
+        #[unsafe(method(testStep:))]
+        fn test_step(&self, step: &NSString) {
+            test_step(self.mtm(), &step.to_string());
+        }
+
         #[unsafe(method(willFinishLaunching:))]
         fn will_finish_launching(&self, _: &NSNotification) {
             accept_files(self.mtm());
@@ -167,6 +194,30 @@ fn accept_files(mtm: MainThreadMarker) {
 thread_local! {
     /// AppKit does not keep the objects that menu items and notifications call.
     static TARGET: std::cell::OnceCell<Retained<Target>> = const { std::cell::OnceCell::new() };
+    /// The panel to show after the current frame.
+    static PANEL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Shows a panel once the current frame is done, and hands its answer to a later one.
+///
+/// While a panel is open AppKit goes on calling winit, when the panel is resized for example, and
+/// winit aborts the program if that happens inside of a frame.
+pub fn ask<T: Send + 'static>(
+    panel: impl FnOnce() -> Option<T> + 'static,
+    then: impl FnOnce(&mut App, T, &egui::Context) + Send + 'static,
+) {
+    // One at a time.
+    let Some(mtm) = MainThreadMarker::new().filter(|_| !panel_open()) else { return };
+    PANEL.set(Some(Box::new(move || {
+        if let Some(v) = panel() {
+            push(Request::Then(Box::new(move |app, ctx| then(app, v, ctx))));
+        }
+    })));
+    // SAFETY: the selector exists on the target and takes an object, which may be nil.
+    unsafe {
+        let none: Option<&AnyObject> = None;
+        let _: () = msg_send![&target(mtm), performSelector: sel!(showPanel:), withObject: none, afterDelay: 0.0f64];
+    }
 }
 
 fn target(mtm: MainThreadMarker) -> Retained<Target> {
@@ -513,5 +564,65 @@ pub fn tap(x: f64, y: f64, times: isize) {
                 app.postEvent_atStart(&e, false);
             }
         }
+    }
+}
+
+/// For tests: does something after so many milliseconds, even while a panel keeps the script waiting.
+#[cfg(feature = "script")]
+pub fn later(ms: f64, step: &str) {
+    use objc2_foundation::NSRunLoopCommonModes;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // SAFETY: the selector exists on the target and takes a string; the modes are a constant of Foundation.
+    unsafe {
+        let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+        let due = objc2_foundation::NSProcessInfo::processInfo().systemUptime() + ms / 1000.0;
+        let step = NSString::from_str(&format!("{due} {step}"));
+        let _: () = msg_send![&target(mtm), performSelector: sel!(testStep:), withObject: &*step, afterDelay: ms / 1000.0, inModes: &*modes];
+    }
+}
+
+/// `key cmd+a`, `drag dx dy` (the lower right corner of the panel, with the mouse), `frame w h` (of
+/// the panel), `main w h` (the window behind it), `cancel` (what the button of the panel calls) or
+/// `stall ms` (nothing reacts for that long). macOS wants a person to confirm a panel.
+#[cfg(feature = "script")]
+fn test_step(mtm: MainThreadMarker, step: &str) {
+    use objc2_app_kit::{NSEvent, NSEventType};
+    use objc2_foundation::{NSPoint, NSProcessInfo, NSSize};
+    let app = NSApplication::sharedApplication(mtm);
+    let panel = app.modalWindow();
+    let (due, step) = step.split_once(' ').unwrap_or(("0", step));
+    let late = NSProcessInfo::processInfo().systemUptime() - due.parse().unwrap_or(0.0);
+    let size = |w: &objc2_app_kit::NSWindow| (w.frame().size.width, w.frame().size.height);
+    let frames = CONTEXT.get().map_or(0, egui::Context::cumulative_pass_nr);
+    eprintln!("{step}: {:.0} ms late, frame {frames}, panel {:?}", late * 1000.0, panel.as_deref().map(size));
+    let (word, rest) = step.split_once(' ').unwrap_or((step, ""));
+    let n: Vec<f64> = rest.split(' ').filter_map(|v| v.parse().ok()).collect();
+    let main = app.windows().iter().find(|w| panel.as_ref() != Some(w) && w.isVisible());
+    match (word, panel, main) {
+        ("key", ..) => press(rest),
+        ("stall", ..) => std::thread::sleep(std::time::Duration::from_millis(n[0] as u64)),
+        // SAFETY: open and save panels have this method, and it takes the sender.
+        ("cancel", Some(w), _) => unsafe { msg_send![&w, cancel: None::<&AnyObject>] },
+        ("frame", Some(w), _) | ("main", _, Some(w)) => {
+            let mut f = w.frame();
+            f.size = NSSize::new(n[0], n[1]);
+            w.setFrame_display(f, true);
+        }
+        ("drag", Some(w), _) => {
+            let (from, now) = (NSPoint::new(w.frame().size.width - 2.0, 2.0), NSProcessInfo::processInfo().systemUptime());
+            for i in 0..=10 {
+                let kind = match i {
+                    0 => NSEventType::LeftMouseDown,
+                    10 => NSEventType::LeftMouseUp,
+                    _ => NSEventType::LeftMouseDragged,
+                };
+                let at = NSPoint::new(from.x + n[0] * i as f64 / 10.0, from.y - n[1] * i as f64 / 10.0);
+                let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    kind, at, NSEventModifierFlags::empty(), now + i as f64 * 0.02, w.windowNumber(), None, 0, 1, 1.0,
+                );
+                e.into_iter().for_each(|e| app.postEvent_atStart(&e, false));
+            }
+        }
+        _ => {}
     }
 }

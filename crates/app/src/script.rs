@@ -1,9 +1,10 @@
 //! Test driver: `FABVIEW_SCRIPT=file` runs one command per line through real input events.
 //!
 //! `click x y`, `double x y`, `ctrl on` or `ctrl off`, `move x y`, `drag x y x y`, `scroll x y amount`, `type text`,
-//! `do ActionName`, `wait` (until idle), `frames n`, `shot file.png`, `report file.html`,
+//! `do ActionName`, `wait` (until idle and no panel is open), `frames n`, `shot file.png`, `report file.html`,
 //! `key cmd+shift+o` and `tap x y times` (through the system, macOS only), `hover file` and `drop file`,
 //! `swipe x y dx dy` (two fingers), `pinch x y factor`,
+//! `later ms step` (macOS only, also while a panel is open; the steps are in src/mac.rs),
 //! `menu file.txt` (macOS only), `state file.txt` (adds a line), `size width height`, `ribbon file.json` (what the last frame drew), `quit`
 
 use crate::app::{Action, App};
@@ -68,6 +69,8 @@ fn button(at: Pos2, pressed: bool) -> Event {
 pub fn step(app: &mut App, ctx: &egui::Context) {
     let ribbon = ribbon::audit::take(ctx);
     let busy = app.busy().is_some();
+    #[cfg(target_os = "macos")]
+    let busy = busy || crate::mac::panel_open();
     let s = app.script();
     if s.lines.is_empty() {
         return;
@@ -160,6 +163,12 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         }
         #[cfg(target_os = "macos")]
         "tap" => crate::mac::tap(n[0] as f64, n[1] as f64, n[2] as isize),
+        #[cfg(target_os = "macos")]
+        "later" => {
+            let (ms, step) = rest.split_once(' ').expect("time and step");
+            crate::mac::later(ms.parse().expect("time"), step);
+            s.pause = 0;
+        }
         #[cfg(target_os = "macos")]
         "menu" => std::fs::write(rest, crate::mac::describe_menu()).expect("menu file"),
         #[cfg(target_os = "macos")]
