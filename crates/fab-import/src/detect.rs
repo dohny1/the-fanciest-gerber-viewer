@@ -304,19 +304,20 @@ pub fn role_from_name(path: &str, excellon: bool) -> Role {
             };
         }
     }
-    // Otherwise words say more than a lone letter, and "front" is often the name of a panel.
-    let word = |t: &&str| match *t {
+    // Otherwise words say more than a lone letter, and an inner layer more than the name of a front
+    // panel: `front_panel_L3`.
+    let order = || (0..tokens.len()).rev();
+    let word = |i: usize| match tokens[i] {
         "front" => Some(Top),
         "back" => Some(Bottom),
         _ => None,
     };
-    let last = tokens.iter().rev();
-    let side = last.clone().find_map(|t| side_from_word(t)).or_else(|| last.clone().find_map(word));
-    let inner = || last.clone().find_map(|t| inner_from_word(t));
-    if let Some(r) = side.is_none().then(inner).flatten() {
+    let panel = |i: &usize| tokens.get(i + 1) == Some(&"panel");
+    let side = order().find_map(|i| side_from_word(tokens[i])).or_else(|| order().filter(|i| !panel(i)).find_map(word));
+    if side.is_none() && let Some(r) = order().find_map(|i| inner_from_word(tokens[i])) {
         return r;
     }
-    if let Some(s) = side.or_else(|| (0..tokens.len()).rev().find_map(letter)) {
+    if let Some(s) = side.or_else(|| order().find_map(word)).or_else(|| order().find_map(letter)) {
         let paste_mask = part(&["pastemask", "paste_mask", "paste-mask", "paste mask"]);
         if part(&["mask", "resist"]) && !paste_mask {
             return Role::Mask(s);
@@ -382,6 +383,10 @@ mod tests {
             ("bottom_L4.gbr", Role::Copper(Bottom)),
             ("top_copper_back_panel.gbr", Role::Copper(Top)),
             ("front_panel_bottom.gbr", Role::Copper(Bottom)),
+            ("front_panel_inner1.gbr", Role::Inner(2)),
+            ("back_panel_L3.gbr", Role::Inner(3)),
+            ("back_copper_L4.gbr", Role::Copper(Bottom)),
+            ("front_panel.gbr", Role::Copper(Top)),
             ("soldering_station_top.gbr", Role::Copper(Top)),
             ("glue_gun_top.gbr", Role::Copper(Top)),
             ("toothpaste-F_Mask.gbr", Role::Mask(Top)),
