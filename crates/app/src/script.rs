@@ -5,7 +5,8 @@
 //! `key cmd+shift+o` and `tap x y times` (through the system, macOS only), `hover file` and `drop file` (several with `|` between),
 //! `swipe x y dx dy` (two fingers), `pinch x y factor`,
 //! `later ms step` (macOS only, also while a panel is open; the steps are in src/mac.rs),
-//! `menu file.txt` (macOS only), `state file.txt` (adds a line), `size width height`, `ribbon file.json` (what the last frame drew), `quit`
+//! `menu file.txt` (macOS only), `state file.txt` (adds a line), `size width height`,
+//! `intro seconds` (hold the start animation there), `ribbon file.json` (what the last frame drew), `quit`
 
 use crate::app::{Action, App};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, pos2, vec2};
@@ -187,6 +188,10 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         "ribbon" => {
             let text = format!("{{\"width\": {}, \"commands\": {ribbon}}}", ctx.content_rect().width());
             std::fs::write(rest, text).expect("ribbon file");
+        }
+        "intro" => {
+            app.intro = crate::intro::Intro::from(n[0]);
+            app.intro.hold = true;
         }
         "report" => app.export(std::path::Path::new(rest)),
         "shot" => {

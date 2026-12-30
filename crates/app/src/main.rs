@@ -5,6 +5,7 @@ mod canvas;
 mod copper;
 mod doc;
 mod gpu;
+mod intro;
 #[cfg(target_os = "linux")]
 mod linux;
 mod look;

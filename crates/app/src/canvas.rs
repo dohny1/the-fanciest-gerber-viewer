@@ -184,19 +184,26 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect, pal: &Palette) {
     let ctx = ui.ctx().clone();
     let second = app.tab == Tab::Compare && app.docs[0].is_some();
     let busy = app.busy();
+    // The big icon and the name take more room.
+    let top = if second { 190.0 } else { 364.0 };
     // What is open already is no choice for comparing with it.
     let open = |v: &Vec<_>| app.docs.iter().flatten().any(|d| d.paths == *v);
     let mut recent: Vec<(usize, (String, String))> =
         app.prefs.recent.iter().enumerate().filter(|r| !open(r.1)).map(|(i, v)| (i, crate::app::describe_paths(v))).collect();
-    recent.truncate(if busy.is_some() { 0 } else { ((rect.height() - 280.0) / ROW).max(0.0) as usize });
-    let height = 190.0 + if recent.is_empty() { 0.0 } else { 44.0 + recent.len() as f32 * ROW };
+    recent.truncate(if busy.is_some() { 0 } else { ((rect.height() - 90.0 - top) / ROW).max(0.0) as usize });
+    let height = top + if recent.is_empty() { 0.0 } else { 44.0 + recent.len() as f32 * ROW };
     let (mut run, mut chosen, mut forget) = (None, None, false);
     let column = Rect::from_center_size(rect.center(), vec2(WIDTH, height)).translate(vec2(0.0, -rect.height() * 0.03));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
         ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::hover());
-            icons::paint_accent(ui.painter(), Icon::Board, false, r, pal.muted, pal.tone(Icon::Board.hue()));
-            ui.add_space(8.0);
+            if second {
+                let (r, _) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::hover());
+                icons::paint_accent(ui.painter(), Icon::Board, false, r, pal.muted, pal.tone(Icon::Board.hue()));
+                ui.add_space(8.0);
+            } else {
+                crate::intro::show(&mut app.intro, ui, pal);
+                ui.add_space(16.0);
+            }
             if let Some((text, share)) = busy {
                 ui.label(egui::RichText::new(text).size(17.0));
                 ui.add_space(8.0);
@@ -208,7 +215,7 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect, pal: &Palette) {
             } else {
                 ("Open a manufacturing package", "Drop a zip, a folder or single gerber, drill, BOM and placement files here")
             };
-            ui.label(egui::RichText::new(title).font(theme::strong(20.0)).color(ui.visuals().strong_text_color()));
+            ui.label(egui::RichText::new(title).font(theme::strong(if second { 20.0 } else { 16.0 })).color(ui.visuals().strong_text_color()));
             ui.add_space(1.0);
             ui.label(egui::RichText::new(text).size(12.5).color(pal.muted));
             ui.add_space(12.0);
@@ -259,6 +266,17 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect, pal: &Palette) {
             }
         });
     });
+    if !second && app.busy().is_none() {
+        let below = Rect::from_min_size(column.left_bottom() + vec2(0.0, 12.0), vec2(WIDTH, 22.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(below), |ui| {
+            ui.vertical_centered(|ui| {
+                let text = egui::RichText::new("Play the animation at start").color(pal.muted);
+                if ui.checkbox(&mut app.prefs.intro, text).changed() && !app.prefs.intro {
+                    app.intro = crate::intro::Intro::new(false);
+                }
+            });
+        });
+    }
     if let Some(a) = run {
         app.run(a, &ctx);
     }

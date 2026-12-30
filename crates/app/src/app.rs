@@ -40,6 +40,8 @@ pub struct Prefs {
     /// Solder mask of the finished board, by place in [`crate::look::MASKS`], and its plating.
     pub mask: usize,
     pub tin: bool,
+    /// Play the animation on the start screen.
+    pub intro: bool,
     /// Packages opened before, the latest first.
     pub recent: Vec<Vec<PathBuf>>,
     /// Decisions per pair of packages, then per change.
@@ -61,6 +63,7 @@ impl Default for Prefs {
             tolerance_um: 5.0,
             mask: 0,
             tin: false,
+            intro: true,
             recent: Vec::new(),
             reviews: HashMap::new(),
         }
@@ -302,6 +305,7 @@ pub struct App {
     entered: Option<usize>,
     pub search: Option<(String, usize)>,
     pub message: Option<(String, bool)>,
+    pub intro: crate::intro::Intro,
     /// Report that the message is about.
     pub saved: Option<PathBuf>,
     /// Tab was pressed to see the other package.
@@ -328,6 +332,8 @@ impl App {
         prefs.mask = prefs.mask.min(crate::look::MASKS.len() - 1);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, prefs.dark);
+        // Whoever opens a file right away wants to see the board.
+        let intro = crate::intro::Intro::new(prefs.intro && files.is_empty());
         let mut app = App {
             keyboard: Default::default(),
             prefs,
@@ -371,6 +377,7 @@ impl App {
             entered: None,
             search: None,
             message: None,
+            intro,
             saved: None,
             other: false,
             trackpad: false,
