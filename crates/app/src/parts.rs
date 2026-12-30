@@ -125,8 +125,8 @@ const COLUMNS: [(&str, f32); 9] = [
     ("Footprint", 150.0),
     ("Part number", 150.0),
     ("Side", 54.0),
-    ("X", 82.0),
-    ("Y", 82.0),
+    ("X", 100.0),
+    ("Y", 100.0),
     ("Rotation", 62.0),
     ("Check", 200.0),
 ];
@@ -208,7 +208,7 @@ fn content(app: &mut App, ui: &mut Ui, pal: &Palette) {
     let mut picked = None;
     let mut sort = app.part_sort;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Parts").strong().size(13.0));
+        ui.label(RichText::new("Parts").strong().font(theme::strong(13.0)));
         ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").desired_width(180.0));
         let n = d.parts.rows.len();
         let shown = if list.len() == n { format!("{n} parts") } else { format!("{} of {n} parts", list.len()) };
@@ -327,7 +327,7 @@ pub fn draw(app: &App, ui: &Ui, rect: Rect, pane: Option<usize>, pal: &Palette) 
     if app.prefs.markers {
         let layers = d.layers();
         let seen = |s: Option<Side>| {
-            layers.is_empty() || s.is_none() || layers.iter().any(|i| d.drawn(pane, *i) && d.pkg.layers[*i].role.side() == s)
+            layers.is_empty() || s.is_none() || layers.iter().any(|i| app.drawn(d, pane, *i) && d.pkg.layers[*i].role.side() == s)
         };
         for r in d.parts.rows.iter().filter(|r| seen(r.side)) {
             let Some(q) = r.at.map(|q| app.to_screen(rect, q)).filter(|q| rect.expand(20.0).contains(*q)) else { continue };

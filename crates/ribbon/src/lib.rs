@@ -68,8 +68,8 @@ pub fn join(ui: &Ui, pal: &Palette, tab: Rect, ribbon: Rect) {
     p.rect_filled(r.shrink2(vec2(1.0, 0.0)), 0, pal.bar);
 }
 
-/// Box that opens the command search.
-pub fn search_box(ui: &mut Ui, pal: &Palette) -> Response {
+/// Box that opens the command search with the given shortcut.
+pub fn search_box(ui: &mut Ui, pal: &Palette, key: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(240.0, 22.0), Sense::click());
     let p = ui.painter();
     let fill = if resp.hovered() {
@@ -100,11 +100,11 @@ pub fn search_box(ui: &mut Ui, pal: &Palette) -> Response {
     p.text(
         pos2(rect.right() - 8.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        "Ctrl+K",
+        key,
         FontId::proportional(11.0),
         pal.muted.gamma_multiply(0.8),
     );
-    resp.on_hover_text("Search every action  (Ctrl+K)")
+    resp.on_hover_text(format!("Search every action  ({key})"))
 }
 
 /// One button spec; drawn large, small or compact depending on the slot and the mode.
@@ -214,10 +214,10 @@ impl<'a> Cmd<'a> {
             mark: false,
         }
     }
-    /// Show a shortcut such as `F` or `Ctrl+O` on the button.
+    /// Show a shortcut such as `F`, `Ctrl+O` or `⌘O` on the button.
     pub fn key(mut self, text: &str) -> Self {
         self.key = (!text.is_empty())
-            .then(|| Key { text: text.to_string(), ctrl: text.starts_with("Ctrl+") });
+            .then(|| Key { text: text.to_string(), ctrl: text.starts_with("Ctrl+") || text.contains('⌘') });
         self
     }
     /// Width of the small button, for lining up a column.

@@ -83,10 +83,11 @@ pub enum Icon {
     Copper,
     Drill,
     Chip,
+    Board,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 78] = [
+    pub const ALL: [Icon; 79] = [
         Icon::Open,
         Icon::Folder,
         Icon::File,
@@ -165,6 +166,7 @@ impl Icon {
         Icon::Copper,
         Icon::Drill,
         Icon::Chip,
+        Icon::Board,
     ];
 
     /// Color family of the key part.
@@ -172,7 +174,7 @@ impl Icon {
         match self {
             Icon::Open | Icon::Folder | Icon::Edit | Icon::Measure | Icon::Lock | Icon::Warning => Hue::Amber,
             Icon::File | Icon::Report | Icon::Save | Icon::Import | Icon::Export | Icon::Download | Icon::Upload | Icon::Print | Icon::Undo | Icon::Redo | Icon::Cut | Icon::Copy | Icon::Paste | Icon::Close | Icon::Search | Icon::ZoomIn | Icon::ZoomOut | Icon::Fit | Icon::Pan | Icon::Select | Icon::Eye | Icon::EyeOff | Icon::Grid | Icon::Flip | Icon::Rotate | Icon::SideBySide | Icon::Swipe | Icon::Blink | Icon::Differences | Icon::List | Icon::Theme | Icon::ChevronUp | Icon::ArrowUp | Icon::ChevronRight | Icon::ArrowRight | Icon::ChevronDown | Icon::ArrowDown | Icon::ChevronLeft | Icon::ArrowLeft | Icon::Swap | Icon::Pause | Icon::Refresh | Icon::Clock | Icon::Settings | Icon::Filter | Icon::Sort | Icon::Link | Icon::Info | Icon::Help | Icon::LayerBottom => Hue::Blue,
-            Icon::FileNew | Icon::Plus | Icon::Check | Icon::Table | Icon::Play | Icon::Power | Icon::Unlock | Icon::Accept => Hue::Green,
+            Icon::FileNew | Icon::Plus | Icon::Check | Icon::Table | Icon::Play | Icon::Power | Icon::Unlock | Icon::Accept | Icon::Board => Hue::Green,
             Icon::Delete | Icon::Minus | Icon::Stop | Icon::Record | Icon::Reject | Icon::LayerTop => Hue::Red,
             Icon::Layers | Icon::Chart | Icon::Waveform | Icon::LayerUp | Icon::LayerDown | Icon::Chip => Hue::Teal,
             Icon::Copper => Hue::Copper,
@@ -570,6 +572,13 @@ pub(super) fn draw(p: &mut Pen, icon: Icon) {
             p.line(Main, 1.0, &[(2.5, 17.0), (6.5, 17.0)]);
             p.line(Main, 1.0, &[(17.5, 17.0), (21.5, 17.0)]);
             p.fill(Accent, 0.0, &circle(10.5, 6.5, 1.6));
+        }
+        Icon::Board => {
+            p.shape(Some(AccentSoft), Main, 1.6, &[(2.5, 4.5), (21.5, 4.5), (21.5, 19.5), (2.5, 19.5)]);
+            p.line(Accent, 1.0, &[(7.0, 15.0), (7.0, 11.0), (10.0, 8.5), (13.0, 8.5)]);
+            p.fill(Main, 0.0, &circle(7.0, 15.5, 1.7));
+            p.fill(Main, 0.0, &[(13.0, 7.0), (18.0, 7.0), (18.0, 10.0), (13.0, 10.0)]);
+            p.fill(Main, 0.0, &[(13.0, 13.5), (18.0, 13.5), (18.0, 16.5), (13.0, 16.5)]);
         }
     }
 }

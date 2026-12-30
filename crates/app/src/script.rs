@@ -2,7 +2,9 @@
 //!
 //! `click x y`, `double x y`, `ctrl on` or `ctrl off`, `move x y`, `drag x y x y`, `scroll x y amount`, `type text`,
 //! `do ActionName`, `wait` (until idle), `frames n`, `shot file.png`, `report file.html`,
-//! `size width height`, `ribbon file.json` (what the last frame drew), `quit`
+//! `key cmd+shift+o` and `tap x y times` (through the system, macOS only), `hover file` and `drop file`,
+//! `swipe x y dx dy` (two fingers), `pinch x y factor`,
+//! `menu file.txt` (macOS only), `state file.txt` (adds a line), `size width height`, `ribbon file.json` (what the last frame drew), `quit`
 
 use crate::app::{Action, App};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, pos2, vec2};
@@ -13,6 +15,10 @@ pub struct Script {
     lines: VecDeque<String>,
     events: VecDeque<Vec<Event>>,
     pause: u32,
+    /// Keys were pressed by the script. All others are not meant for it.
+    keys: bool,
+    hovered: Option<std::path::PathBuf>,
+    dropped: Option<std::path::PathBuf>,
 }
 
 impl Script {
@@ -28,7 +34,30 @@ impl Script {
         }
         // Ignore the real mouse while the script runs.
         input.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
+        if let Some(f) = &self.hovered {
+            input.hovered_files = vec![egui::HoveredFile { path: Some(f.clone()), ..Default::default() }];
+        }
+        if let Some(f) = self.dropped.take() {
+            self.hovered = None;
+            input.hovered_files.clear();
+            input.dropped_files = vec![std::sync::Arc::new(Dropped(f))];
+        }
+        if !self.keys {
+            input.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_)));
+        }
         input.events.extend(self.events.pop_front().unwrap_or_default());
+    }
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
     }
 }
 
@@ -56,6 +85,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let n: Vec<f32> = rest.split(' ').filter_map(|v| v.parse().ok()).collect();
     let at = |i: usize| pos2(n[i], n[i + 1]);
     s.pause = 3;
+    s.keys = word == "key";
     match word {
         "wait" if busy => s.lines.push_front(line.clone()),
         "frames" => s.pause = n[0] as u32,
@@ -94,6 +124,46 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
             }]);
             s.pause = 12;
         }
+        "hover" => s.hovered = Some(rest.into()),
+        "drop" => s.dropped = Some(rest.into()),
+        "swipe" => {
+            s.events.push_back(vec![Event::PointerMoved(at(0))]);
+            let wheel = |phase, delta| Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            };
+            s.events.push_back(vec![wheel(egui::TouchPhase::Start, egui::Vec2::ZERO)]);
+            for _ in 0..8 {
+                s.events.push_back(vec![wheel(egui::TouchPhase::Move, vec2(n[2], n[3]) / 8.0)]);
+            }
+            s.events.push_back(vec![wheel(egui::TouchPhase::End, egui::Vec2::ZERO)]);
+            s.pause = 12;
+        }
+        "pinch" => {
+            s.events.push_back(vec![Event::PointerMoved(at(0))]);
+            s.events.push_back(vec![Event::Zoom(n[2])]);
+        }
+        "state" => {
+            use std::io::Write;
+            let App { tab, which, multi, xray, finished, measuring, camera, prefs, search, fit, whole, .. } = &*app;
+            let focus = ctx.memory(|m| m.focused()).is_some();
+            let line = format!(
+                "{tab:?} max={:?} which={which} multi={multi} xray={xray} finished={finished} measuring={measuring} compact={} dark={} \
+                 mils={} zoom={:.3} centre={:.0},{:.0} flip={} whole={whole} fit={fit} search={search:?} focus={focus}",
+                ctx.input(|i| i.viewport().maximized), prefs.compact, prefs.dark, prefs.mils, camera.zoom, camera.centre[0], camera.centre[1], camera.flip,
+            );
+            let f = std::fs::OpenOptions::new().create(true).append(true).open(rest);
+            f.and_then(|mut f| writeln!(f, "{line}")).expect("state file");
+        }
+        #[cfg(target_os = "macos")]
+        "tap" => crate::mac::tap(n[0] as f64, n[1] as f64, n[2] as isize),
+        #[cfg(target_os = "macos")]
+        "menu" => std::fs::write(rest, crate::mac::describe_menu()).expect("menu file"),
+        #[cfg(target_os = "macos")]
+        "key" => crate::mac::press(rest),
         "type" => s.events.push_back(vec![Event::Text(rest.to_string())]),
         "do" => match Action::ALL.iter().find(|a| format!("{a:?}") == rest) {
             Some(a) => app.run(*a, ctx),

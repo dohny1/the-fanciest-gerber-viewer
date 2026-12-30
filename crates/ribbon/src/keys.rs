@@ -65,6 +65,7 @@ impl Keyboard {
             ("]", None) => "PgDn".into(),
             ("+", _) => self.plus.clone(),
             ("-", _) => self.minus.clone(),
+            _ if cfg!(target_os = "macos") => symbols(key),
             _ => key.into(),
         }
     }
@@ -90,6 +91,19 @@ impl Keyboard {
             }
         }
     }
+}
+
+/// `Ctrl+Shift+O` the way a Mac writes it: `⇧⌘O`.
+fn symbols(key: &str) -> String {
+    let parts: Vec<&str> = key.split('+').collect();
+    let Some((last, held)) = parts.split_last().filter(|p| !p.1.is_empty()) else { return key.into() };
+    let mut s: String = [("Alt", '⌥'), ("Shift", '⇧'), ("Ctrl", '⌘')]
+        .into_iter()
+        .filter(|(name, _)| held.contains(name))
+        .map(|(_, sign)| sign)
+        .collect();
+    s.push_str(last);
+    s
 }
 
 #[cfg(windows)]
@@ -131,7 +145,88 @@ mod system {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod system {
+    use super::Cap;
+    use std::ffi::c_void;
+
+    type Ref = *const c_void;
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        static kTISPropertyInputSourceID: Ref;
+        static kTISPropertyUnicodeKeyLayoutData: Ref;
+        fn TISCopyCurrentKeyboardLayoutInputSource() -> Ref;
+        fn TISGetInputSourceProperty(source: Ref, key: Ref) -> Ref;
+        fn LMGetKbdType() -> u8;
+        fn UCKeyTranslate(
+            layout: *const u8, key: u16, action: u16, modifiers: u32, keyboard: u32, options: u32,
+            dead: *mut u32, max: usize, len: *mut usize, out: *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataGetBytePtr(data: Ref) -> *const u8;
+        fn CFHash(v: Ref) -> usize;
+        fn CFRelease(v: Ref);
+    }
+
+    /// Runs `f` with the active layout. Only for the main thread, as AppKit demands.
+    fn with<T>(f: impl FnOnce(Ref) -> T) -> Option<T> {
+        // SAFETY: a copied reference is ours until it is released, after its last use.
+        unsafe {
+            let source = TISCopyCurrentKeyboardLayoutInputSource();
+            if source.is_null() {
+                return None;
+            }
+            let r = f(source);
+            CFRelease(source);
+            Some(r)
+        }
+    }
+
+    pub fn layout() -> usize {
+        // SAFETY: the property belongs to the source, which is alive meanwhile.
+        let id = with(|s| unsafe {
+            let id = TISGetInputSourceProperty(s, kTISPropertyInputSourceID);
+            if id.is_null() { 0 } else { CFHash(id).max(1) }
+        });
+        id.unwrap_or(0)
+    }
+
+    /// Places on a PC keyboard, which the rest works with, and the same places on a Mac.
+    const PLACES: [(u32, u16); 23] = [
+        (0x02, 18), (0x03, 19), (0x04, 20), (0x05, 21), (0x06, 23), (0x07, 22), (0x08, 26),
+        (0x09, 28), (0x0A, 25), (0x0B, 29), (0x0C, 27), (0x0D, 24), (0x1A, 33), (0x1B, 30),
+        (0x27, 41), (0x28, 39), (0x29, 50), (0x2B, 42), (0x33, 43), (0x34, 47), (0x35, 44),
+        (0x56, 10), (0x39, 49),
+    ];
+
+    pub fn caps(_: usize) -> Vec<Cap> {
+        let read = |source: Ref| {
+            // SAFETY: as above; the layout data is not kept beyond this block, and the buffer
+            // has the length that is passed along.
+            let typed = |key: u16, shift: bool| unsafe {
+                let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+                if data.is_null() {
+                    return None;
+                }
+                let (mut dead, mut len, mut out) = (0u32, 0usize, [0u16; 4]);
+                // Key down is 0, Shift is 2, and option 1 gives accents at once.
+                let failed = UCKeyTranslate(
+                    CFDataGetBytePtr(data), key, 0, if shift { 2 } else { 0 }, LMGetKbdType() as u32, 1,
+                    &mut dead, out.len(), &mut len, out.as_mut_ptr(),
+                );
+                let c = char::decode_utf16([out[0]]).next()?.ok()?;
+                (failed == 0 && len > 0 && !c.is_control()).then_some(c)
+            };
+            PLACES.iter().map(|&(scan, key)| Cap { scan, plain: typed(key, false), shifted: typed(key, true) }).collect()
+        };
+        with(read).unwrap_or_default()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod system {
     pub fn layout() -> usize {
         0
@@ -165,6 +260,13 @@ mod tests {
         // 6 types -.
         let french = [(0x07, '-', '6'), (0x0D, '=', '+'), (OPEN, '^', '¨'), (CLOSE, '$', '£')];
         assert_eq!(labels(&french), ["^", "$", "+", "Num -"]);
+    }
+
+    #[test]
+    fn mac_signs() {
+        assert_eq!(symbols("Ctrl+Shift+O"), "⇧⌘O");
+        assert_eq!(symbols("Ctrl+Alt+R"), "⌥⌘R");
+        assert_eq!(symbols("Esc"), "Esc");
     }
 
     fn press(k: &Keyboard, key: Key, at: Key) -> Key {

@@ -2,6 +2,7 @@
 
 use crate::copper::Copper;
 use crate::gpu::Mesh;
+use crate::look::Look;
 use crate::parts::Parts;
 use eframe::egui::Color32;
 use fab_diff::{Comparison, Options, Transform};
@@ -29,6 +30,9 @@ pub struct Doc {
     pub before: Option<usize>,
     /// Nets, tracks and zones. Prepared in the background after opening.
     pub copper: Arc<OnceLock<Copper>>,
+    /// The finished board, prepared when it is first asked for.
+    pub look: Arc<OnceLock<Look>>,
+    looking: bool,
     /// Open eyes to return to when the X-ray is left.
     eyes: Option<Vec<bool>>,
     ctx: eframe::egui::Context,
@@ -127,8 +131,23 @@ impl Doc {
         }
     }
 
+    /// Start working out the finished board, unless that is under way.
+    pub fn want_look(&mut self) {
+        if std::mem::replace(&mut self.looking, true) {
+            return;
+        }
+        let (out, pkg, set, layers, ctx) =
+            (self.look.clone(), self.pkg.clone(), self.set.clone(), self.layers(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = out.set(Look::new(&pkg, &set, &layers));
+            ctx.request_repaint();
+        });
+    }
+
     fn prepare(&mut self) {
         self.copper = Default::default();
+        self.look = Default::default();
+        self.looking = false;
         let (out, pkg, layers, ctx) = (self.copper.clone(), self.pkg.clone(), self.layers(), self.ctx.clone());
         std::thread::spawn(move || {
             let _ = out.set(Copper::new(&pkg, &layers));
@@ -261,7 +280,7 @@ impl Loading {
             } else {
                 let meshes = pkg.layers.par_iter().map(|l| Mesh::new(&l.art.shapes)).collect();
                 let n = pkg.layers.len();
-                let set = pkg.sets().into_iter().next().unwrap_or_default();
+                let set = pkg.main_set().unwrap_or_default();
                 let parts = Parts::new(&pkg, &set);
                 let mut d = Doc {
                     parts,
@@ -275,6 +294,8 @@ impl Loading {
                     panes: Vec::new(),
                     before: None,
                     copper: Default::default(),
+                    look: Default::default(),
+                    looking: false,
                     eyes: None,
                     ctx: ctx.clone(),
                 };
@@ -345,8 +366,15 @@ impl Comparing {
     }
 }
 
+/// A point worth measuring from.
+pub struct Catch {
+    pub at: Pt,
+    /// Edges come second, however close; then the distance decides.
+    pub rank: (bool, f64),
+}
+
 /// Best point to measure from near `q`: the centre of a pad, else the closest edge.
-pub fn snap<'a>(layers: impl Iterator<Item = &'a Layer>, q: Pt, reach: f64) -> Option<Pt> {
+pub fn snap<'a>(layers: impl Iterator<Item = &'a Layer>, q: Pt, reach: f64) -> Option<Catch> {
     let (qx, qy) = (q.x as f64, q.y as f64);
     let d2 = |x: f64, y: f64| (x - qx).powi(2) + (y - qy).powi(2);
     let mut centre: Option<(f64, Pt)> = None;
@@ -380,5 +408,6 @@ pub fn snap<'a>(layers: impl Iterator<Item = &'a Layer>, q: Pt, reach: f64) -> O
             }
         }
     }
-    centre.or(edge).map(|e| e.1)
+    let catch = |edge: bool| move |e: (f64, Pt)| Catch { at: e.1, rank: (edge, e.0) };
+    centre.map(catch(false)).or(edge.map(catch(true)))
 }
